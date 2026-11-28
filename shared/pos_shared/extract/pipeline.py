@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from pos_shared import units
 from pos_shared.extract import EXTRACT_VERSION, appstate, jsonld, price_rules, spectext, wikidata
 from pos_shared.extract.model import Extraction
 
@@ -9,7 +10,7 @@ from pos_shared.extract.model import Extraction
 def extract_evidence(evidence: dict[str, Any]) -> Extraction:
     """`evidence` is the snippets blob a worker stored for a fetch_http job."""
     snip = evidence.get("snippets") or {}
-    locale = (snip.get("lang") or "")[:2].lower() or None
+    locale = units.page_locale(snip.get("lang"))
     ex = Extraction(extract_version=EXTRACT_VERSION)
     pairs = jsonld.extract(snip.get("json_ld") or [], ex, locale)
     state_pairs = appstate.pairs(
