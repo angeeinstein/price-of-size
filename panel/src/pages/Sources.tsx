@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { PageTitle } from "@/components/Layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -95,11 +95,18 @@ function SourceImporter({ onDone }: { onDone: () => void }) {
       }),
     onSuccess: (r) => {
       setResult(r); setError(null);
+      if (!r.dry_run) { setText(""); setFileName(null); }  // done: nothing left to import twice
       if (!r.dry_run) { qc.invalidateQueries({ queryKey: ["sources"] }); qc.invalidateQueries({ queryKey: ["jobs"] }); }
     },
     onError: (e) => { setResult(null); setError(e instanceof ApiError || e instanceof Error ? e.message : String(e)); },
   });
-  const readFile = async (f: File | undefined) => { if (f) { setText(await f.text()); setResult(null); } };
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState<string | null>(null);
+  const readFile = async (f: File | undefined) => {
+    if (!f) return;
+    setText(await f.text()); setFileName(f.name); setResult(null); setError(null);
+    if (fileInput.current) fileInput.current.value = "";  // the same file can be loaded again
+  };
   return (
     <CardBody className="space-y-3 border-b border-line">
       <p className="text-sm text-muted">
@@ -108,10 +115,14 @@ function SourceImporter({ onDone }: { onDone: () => void }) {
         the current one); others are left as they are. All are checked first: if one is wrong,
         nothing is saved.
       </p>
-      <input type="file" accept="application/json,.json" aria-label="Sources file"
-        onChange={(e) => readFile(e.target.files?.[0])} className="text-sm" />
+      <div className="flex items-center gap-3">
+        <input ref={fileInput} type="file" accept="application/json,.json" aria-label="Sources file"
+          onChange={(e) => readFile(e.target.files?.[0])} className="hidden" />
+        <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()}>Load file...</Button>
+        <span className="text-sm text-muted">{fileName ?? "or paste the JSON below"}</span>
+      </div>
       <textarea className="h-48 w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent"
-        value={text} onChange={(e) => { setText(e.target.value); setResult(null); }} aria-label="Sources JSON"
+        value={text} onChange={(e) => { setText(e.target.value); setFileName(null); setResult(null); }} aria-label="Sources JSON"
         placeholder='{"sources": [{"name": "shop", "config": {"sitemaps": ["https://shop.example/sitemap.xml"]}}]}' />
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={discover} onChange={(e) => setDiscover(e.target.checked)} />

@@ -60,6 +60,8 @@ try {
   await page.waitForSelector("text=Check: this would change");
   await page.getByRole("button", { name: "Import", exact: true }).last().click();
   await page.waitForSelector("text=Imported");
+  // a done import leaves nothing to import twice
+  if ((await page.inputValue('textarea[aria-label="Sources JSON"]')) !== "") throw new Error("import field not cleared");
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.waitForSelector("text=smoke-shop");
   await shot("sources-imported");
