@@ -553,3 +553,90 @@ async def test_a_source_sample_is_stable_and_keyed(sessionmaker):
     ):
         with pytest.raises(discovery.SourceConfigError):
             discovery.validate_config(bad)
+
+
+async def test_a_redirected_image_keeps_its_thumbnail_size(sessionmaker):
+    async with sessionmaker() as s:
+        job = Job(
+            type="fetch_image",
+            payload={"url": "https://shop.example/img/a.jpg", "source": "x", "px": 512},
+            domain="shop.example",
+            priority=0,
+        )
+        await feedback._follow_redirect(s, job, "https://shop.example/img/b.jpg")
+        payload = (
+            await s.execute(select(Job.payload).where(Job.type == "fetch_image"))
+        ).scalar_one()
+    assert payload["px"] == 512 and payload["url"] == "https://shop.example/img/b.jpg"
+
+
+async def test_robots_is_checked_against_the_literal_image_address(sessionmaker):
+    """The worker requests an image's literal address (fetch_url); a rule that only
+    that spelling matches must still keep it from being fetched (Codex)."""
+    literal = "https://shop.example/p.jpg?txt=hello%20world"
+    async with sessionmaker() as s:
+        n = await _node(s)
+        cfg = await _cfg(s)
+        await scheduler.enqueue_urls(
+            s, [literal], "t", job_type="fetch_image", extra_payload={"fetch_url": literal}
+        )
+        await _ready(s, "shop.example", "User-agent: *\nDisallow: /p.jpg?txt=hello%20world\n")
+        job = (await s.execute(select(Job).where(Job.type == "fetch_image"))).scalar_one()
+        assert job.payload["url"] != literal  # the key is normalised ("+")
+        assert robots.allowed(
+            "rules", "User-agent: *\nDisallow: /p.jpg?txt=hello%20world\n", job.payload["url"]
+        )  # so the key alone would pass
+        assert await scheduler.lease_fetch(s, n, ["fetch_image"], 5, cfg) == []
+        await s.refresh(job)
+        assert (job.status, job.last_error) == ("failed", "robots_disallowed")
+
+
+async def test_a_redirect_to_an_image_fetched_this_year_is_not_queued(sessionmaker):
+    from datetime import UTC, datetime
+
+    from pos_coordinator.models import RawFetch
+    from pos_shared.ids import uuid7
+
+    async with sessionmaker() as s:
+        s.add(
+            RawFetch(
+                id=uuid7(),
+                fetched_at=datetime.now(UTC),
+                url="https://shop.example/img/b.jpg",
+                status=200,
+                mode="image",
+                source="x",
+            )
+        )
+        job = Job(
+            type="fetch_image",
+            payload={"url": "https://shop.example/img/a.jpg", "source": "x", "px": 256},
+            domain="shop.example",
+            priority=0,
+        )
+        await feedback._follow_redirect(s, job, "https://shop.example/img/b.jpg")
+        n = (await s.execute(select(func.count()).where(Job.type == "fetch_image"))).scalar_one()
+    assert n == 0
+
+
+async def test_images_count_as_fetches_only_until_slow_start_ends(sessionmaker):
+    """An image-only host (a CDN) must leave slow start; on a shop's own host,
+    images do not keep eating the 'first pages' HTML budget (Codex)."""
+    async with sessionmaker() as s:
+        n = await _node(s)
+        cfg = await _cfg(s)
+        urls_ = [f"https://cdn.example/i/{i}.jpg" for i in range(scheduler.SLOW_START_PAGES + 3)]
+        await scheduler.enqueue_urls(s, urls_, "t", job_type="fetch_image")
+        await _ready(s, "cdn.example", pages_fetched=0)
+        jobs = (await s.execute(select(Job).where(Job.type == "fetch_image"))).scalars().all()
+        for job in jobs:
+            job.status = "leased"
+            r = JobResult(
+                job_id=job.id,
+                attempt=1,
+                outcome=JobOutcome.done,
+                output={"verdict": "ok", "status": 200},
+            )
+            await feedback.apply(s, n, {job.id: job}, [r], cfg)
+        d = await s.get(DomainState, "cdn.example")
+        assert d.pages_fetched == scheduler.SLOW_START_PAGES  # out of slow start, then no more

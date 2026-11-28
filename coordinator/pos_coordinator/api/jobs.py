@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from pos_coordinator import partitions, queue, runtime_settings, txn
 from pos_coordinator.api.deps import CurrentNode, Session, check_api_version
 from pos_coordinator.classify import embeddings
-from pos_coordinator.crawl import apisources, discovery, feedback, scheduler
+from pos_coordinator.crawl import apisources, discovery, feedback, scheduler, thumbnails
 from pos_coordinator.models import Job, RawObject
 from pos_shared import api
 
@@ -149,6 +149,7 @@ async def results(body: api.ResultBatch, request: Request, node: CurrentNode, se
             await feedback.apply(session, node, applied, stored, cfg)
             await discovery.process_results(session, applied, stored, request.app.state.rawstore)
             await apisources.process_results(session, applied, stored)
+            await thumbnails.process_results(session, applied, stored, cfg)
         return api.ResultAck(accepted=accepted, rejected=rejected)
 
     return await txn.run(session, work, refresh=[node])

@@ -33,10 +33,10 @@ from pos_shared.ids import uuid7
 
 log = logging.getLogger(__name__)
 
-FETCH_TYPES = ("fetch_http", "fetch_robots", "fetch_sitemap", "fetch_api")
+FETCH_TYPES = ("fetch_http", "fetch_robots", "fetch_sitemap", "fetch_api", "fetch_image")
 # API queries are governed by the API's usage policy, not robots.txt (see apisources)
 NOT_ROBOTS_GATED = ("fetch_robots", "fetch_api")
-PAGE_TYPES = ("fetch_http", "fetch_sitemap")  # subject to robots.txt rules
+PAGE_TYPES = ("fetch_http", "fetch_sitemap", "fetch_image")  # subject to robots.txt rules
 LOOKAHEAD_S = 60.0
 JITTER = 0.2  # slots are spaced interval * U(1 - JITTER, 1 + JITTER)
 ROBOTS_PRIORITY = 100
@@ -67,6 +67,8 @@ class CrawlConfig:
     keep_html_sample: float
     html_quota_ok: bool
     block: dict[str, Any] = field(default_factory=dict)  # block_* settings
+    capture_thumbnails: bool = True
+    thumbnail_px: int = 256
 
     @classmethod
     def from_settings(cls, cfg: dict[str, Any], html_quota_ok: bool) -> "CrawlConfig":
@@ -84,6 +86,8 @@ class CrawlConfig:
             block={
                 k: cfg.get(k, runtime_settings.DEFAULTS[k]) for k in runtime_settings.BLOCK_KEYS
             },
+            capture_thumbnails=bool(cfg.get("capture_thumbnails", True)),
+            thumbnail_px=int(cfg.get("thumbnail_px", 256)),
         )
 
     def block_setting(self, overrides: dict[str, Any] | None, key: str) -> Any:
@@ -475,10 +479,14 @@ async def _lease_domain(
         if len(out) >= want:
             break
         url = job.payload.get("url", "")
+        # every address the worker may request: the key and, for images, the literal one
+        asked = [url] + [u for u in [job.payload.get("fetch_url")] if isinstance(u, str)]
         if (
             job.type in PAGE_TYPES
             and cfg.respect_robots_txt
-            and not robots.allowed(ds.robots_status, ds.robots_txt, url, cfg.user_agent)
+            and not all(
+                robots.allowed(ds.robots_status, ds.robots_txt, u, cfg.user_agent) for u in asked
+            )
         ):
             job.status = "failed"
             job.last_error = "robots_disallowed"

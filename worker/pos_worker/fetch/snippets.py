@@ -11,12 +11,13 @@ Bump SNIPPETS_VERSION whenever what is captured changes.
 import json
 import re
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 from lxml import etree, html
 
 from pos_shared.extract.appstate import is_box_list_segment, is_package_segment
 
-SNIPPETS_VERSION = "2"
+SNIPPETS_VERSION = "3"  # 3: main_image
 
 MAX_ITEMS = 60  # per kind
 MAX_ITEM_CHARS = 200_000  # per captured element
@@ -147,10 +148,108 @@ def capture(page: bytes | str, url: str | None = None) -> dict[str, Any]:
         if len(images) >= 40:
             break
     out["image_urls"] = images
+    out["main_image"] = main_image(out, _document_base(doc, url))
 
     out["has_structured_data"] = _has_product(out)
     out["chars"] = MAX_TOTAL_CHARS - budget.left
     return out
+
+
+def _image_urls(value: Any, depth: int = 0):
+    """schema.org `image`: a URL, an ImageObject, or a list of either, in order."""
+    if depth > 3:
+        return
+    if isinstance(value, list):
+        for v in value[:20]:
+            yield from _image_urls(v, depth + 1)
+    elif isinstance(value, dict):
+        yield from _image_urls(value.get("contentUrl") or value.get("url"), depth + 1)
+    elif isinstance(value, str) and value.strip():
+        yield value.strip()
+
+
+def _products(node: Any, depth: int = 0):
+    if depth > 6:
+        return
+    if isinstance(node, list):
+        for n in node:
+            yield from _products(n, depth + 1)
+    elif isinstance(node, dict):
+        types = node.get("@type")
+        types = types if isinstance(types, list) else [types]
+        if any(t in ("Product", "ProductGroup", "IndividualProduct") for t in types):
+            yield node
+        for key in ("@graph", "hasVariant", "mainEntity", "itemListElement", "item"):
+            if key in node:
+                yield from _products(node[key], depth + 1)
+
+
+# Not a product photo, whatever the page says: logos, icons, rating stars, payment and
+# trust badges, placeholders. Whole words of the image URL's path only, so a product
+# slug ("star-wars-lego", "banner-stand") is not mistaken for one.
+NOT_PRODUCT_WORDS = frozenset({
+    "logo", "logos", "favicon", "icon", "icons", "sprite", "sprites", "placeholder",
+    "noimage", "nophoto", "payment", "payments", "paypal", "klarna", "mastercard", "visa",
+    "badge", "badges", "rating", "ratings", "stars",
+})  # fmt: skip
+
+
+def _product_photo(src: str | None) -> bool:
+    if not src or src.startswith("data:"):
+        return False
+    try:
+        path = urlsplit(src).path.lower()
+    except ValueError:
+        return False
+    words = set(re.split(r"[^a-z0-9]+", path))
+    words |= {"noimage" for w in ("no-image", "no_image") if w in path}
+    return not words & NOT_PRODUCT_WORDS
+
+
+def _document_base(doc, url: str | None) -> str | None:
+    """Where relative URLs resolve: the first <base href>, else the page URL."""
+    for href in doc.xpath("//base/@href")[:1]:
+        try:
+            return urljoin(url or "", href.strip())
+        except ValueError:
+            break
+    return url
+
+
+MAX_IMAGE_URL = 8000  # below the raw layer's 8192 for a fetch URL
+
+
+def main_image(out: dict[str, Any], url: str | None) -> str | None:
+    """The product's main image: the schema.org Product's first image, else og:image;
+    never an arbitrary <img> of the page (stars, logos, payment icons). URLs that name
+    a logo, icon, badge or placeholder are skipped. Absolute, http(s) only; the
+    thumbnail is fetched from it as its own job. An og:image that is the shop's logo
+    on every page is fetched once (one image URL, one fetch) and recognisable later as
+    shared by unrelated products."""
+    found = None
+    for text in out.get("json_ld") or []:
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):  # deeply nested JSON: no image, page kept
+            continue
+        for product in _products(data):
+            found = next((u for u in _image_urls(product.get("image")) if _product_photo(u)), None)
+            if found:
+                break
+        if found:
+            break
+    if not found:
+        og = [o.strip() for o in (out.get("meta") or {}).get("og:image") or []]
+        found = next((o for o in og if _product_photo(o)), None)
+    if not found:
+        return None
+    try:
+        absolute = urljoin(url or "", found)
+        ok = urlsplit(absolute).scheme in ("http", "https")
+    except ValueError:  # "http://[broken/x.jpg": the image is optional, the page is not
+        return None
+    # never shortened: a cut signed CDN URL fails; too long to fetch is no image
+    return absolute if ok and len(absolute) <= MAX_IMAGE_URL else None
 
 
 # --- embedded application state ------------------------------------------------------

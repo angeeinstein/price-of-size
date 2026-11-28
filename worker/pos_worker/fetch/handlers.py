@@ -18,7 +18,7 @@ import zstandard
 
 from pos_shared import api
 from pos_shared.ids import uuid7
-from pos_worker.fetch import blocks, breaker, http, sitemaps, snippets
+from pos_worker.fetch import blocks, breaker, http, sitemaps, snippets, thumbnails
 from pos_worker.handlers import JobContext, done, handler
 
 DEFAULT_UA = "PriceOfSizeBot/0.1"
@@ -87,8 +87,8 @@ def client_for(user_agent: str):
     return c
 
 
-async def _store(ctx: JobContext, kind: str, data: bytes) -> str:
-    blob = _zstd.compress(data)
+async def _store(ctx: JobContext, kind: str, data: bytes, compress: bool = True) -> str:
+    blob = _zstd.compress(data) if compress else data  # images are compressed already
     sha = hashlib.sha256(blob).hexdigest()
     await ctx.upload_raw(kind, sha, blob)
     return sha
@@ -245,9 +245,82 @@ async def fetch_http(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
         "has_structured_data": bool(snip.get("has_structured_data")),
         "final_url": res.final_url,
         "redirect_to": res.redirected_to,
+        "main_image": snip.get("main_image"),
     }
     # Every outcome is a result, never a retry from the worker's side: whether and when
     # to try again is the coordinator's decision (rate control, blocks, robots).
+    return done(job, output, fetches=[fetch])
+
+
+IMAGE_MAX_BYTES = 15_000_000
+
+
+def _literal_url(value: object, domain: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return value if urlsplit(value).hostname == domain else None
+    except ValueError:
+        return None
+
+
+@handler("fetch_image")
+async def fetch_image(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
+    """A product's main image, kept as a small WebP thumbnail (raw kind `thumbnail`).
+    The raw fetch row (mode `image`) carries the image URL; the product page's
+    snippets name the same URL as `main_image`, which links the two."""
+    url = str(job.payload["url"])
+    domain = urlsplit(url).hostname or ""
+    # the address exactly as the page gave it (signed CDN URLs), on the job's own host
+    target = _literal_url(job.payload.get("fetch_url"), domain) or url
+    got = await _gated_fetch(job, target, IMAGE_MAX_BYTES)
+    if got is None:
+        return _skipped(job, domain)
+    fetched_at, res = got
+    text = (
+        _decode(res.body[:200_000], res.content_type)
+        if res.body and http.is_textual(res.content_type)
+        else ""
+    )
+    verdict = blocks.classify(res.status, text[:50_000], res.error)
+    breaker.trip(domain, verdict.kind, res.retry_after_s, breaker.block_pause(job.payload))
+    thumb, info, error = None, {}, res.error
+    if verdict.kind == "ok" and res.status == 200 and res.body and not res.truncated:
+        try:
+            thumb, info = await asyncio.to_thread(
+                thumbnails.make, res.body, int(job.payload.get("px") or 256)
+            )
+        except thumbnails.NotAnImage as e:
+            error = f"not_an_image:{e}"[:2000]
+    sha = await _store(ctx, "thumbnail", thumb, compress=False) if thumb else None
+    fetch = api.FetchRecord(
+        id=uuid7(),
+        url=url,
+        # an image that redirects: where it points, so the page's main_image stays
+        # linked to the thumbnail stored under the target (the job is pruned later)
+        final_url=(res.redirected_to or res.final_url or "")[:8192] or None,
+        status=res.status,
+        fetched_at=fetched_at,
+        mode="image",
+        content_type=(res.content_type or "")[:200] or None,
+        response_bytes=len(res.body),
+        blob_sha256=sha,
+        content_sha256=hashlib.sha256(res.body).hexdigest() if res.body else None,
+        source=job.payload.get("source"),
+        error=error,
+    )
+    output = {
+        "status": res.status,
+        "elapsed_ms": res.elapsed_ms,
+        "bytes": len(res.body),
+        "error": error,
+        "retry_after_s": res.retry_after_s,
+        "verdict": verdict.kind,
+        "reason": verdict.reason,
+        "final_url": res.final_url,
+        "redirect_to": res.redirected_to,
+        **info,
+    }
     return done(job, output, fetches=[fetch])
 
 

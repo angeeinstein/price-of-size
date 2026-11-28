@@ -199,7 +199,11 @@ In this order, because capture is the part that cannot be repeated later:
 - [ ] Wider snippet capture: description text, ratings, "was" and unit prices,
       quantity tiers, shipping, variant selectors, included articles and accessories
 - [ ] HTML block store: site-wide blocks once per domain, pages byte-exact on read
-- [ ] Thumbnails (one colour image per product, own `raw_object` kind, setting)
+- [x] Thumbnails (`crawl/thumbnails.py`, worker `fetch/thumbnails.py`): the page's main
+      image (schema.org Product image, else og:image) as a `fetch_image` job under the
+      image host's robots.txt and rate; a WebP of `thumbnail_px` (256) in raw kind
+      `thumbnail`, raw fetch mode `image`; linked to the page by `main_image` in its snippets
+- [x] Source sampling (`sample_share`, `sample_key_pattern`) and `deploy/tools/probe_site.py`
 - [ ] Scheduled re-fetch of a sample (price and rating history)
 - [ ] Size model columns (offer, product, measurement; expand-only: `basis` and
       `net_or_gross` stay until a later release, the new `subject` and `mass_kind`

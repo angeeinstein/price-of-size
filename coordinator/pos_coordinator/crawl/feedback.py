@@ -109,7 +109,7 @@ async def apply(
             resumed.append((ds.domain, list(ds.pending_discovery)))
             ds.pending_discovery = None
         target = r.output.get("redirect_to")
-        if job.type in ("fetch_http", "fetch_sitemap") and isinstance(target, str):
+        if job.type in ("fetch_http", "fetch_sitemap", "fetch_image") and isinstance(target, str):
             redirects.append((job, target))
     for job, target in redirects:
         await _follow_redirect(session, job, target)
@@ -126,7 +126,11 @@ def _apply_one(session, job: Job, ds: DomainState, eg: DomainEgressState, out, n
             first = now + timedelta(seconds=ds.robots_crawl_delay_s)
             eg.next_slot_at = max(eg.next_slot_at or first, first)
     else:
-        ds.pages_fetched = (ds.pages_fetched or 0) + 1
+        # Pages count (first pages kept, slow start). Images count only until the
+        # domain has left slow start, so an image-only host (a CDN) is not serialised
+        # for ever; on a shop's own host they shift "first pages" by at most that many.
+        if job.type != "fetch_image" or (ds.pages_fetched or 0) < scheduler.SLOW_START_PAGES:
+            ds.pages_fetched = (ds.pages_fetched or 0) + 1
         ds.last_fetch_at = now
     _apply_rate(session, ds, eg, out, now, cfg, job)
     ds.updated_at = func.now()
@@ -149,8 +153,17 @@ async def _follow_redirect(session: AsyncSession, job: Job, target: str) -> None
     if hops > MAX_REDIRECT_HOPS or not same_site(job.payload.get("url", ""), target):
         return
     extra = {"redirect_hops": hops}
-    if job.payload.get("depth") is not None:
-        extra["depth"] = job.payload["depth"]  # a sitemap keeps its nesting depth
+    for key in ("depth", "px"):  # a sitemap keeps its nesting depth, an image its size
+        if job.payload.get(key) is not None:
+            extra[key] = job.payload[key]
+    window = timedelta(days=1)
+    if job.type == "fetch_image":
+        from pos_coordinator.crawl import thumbnails
+
+        extra["fetch_url"] = target  # the Location as given (signed CDN URLs)
+        window = thumbnails.REFETCH  # an image once a year, by the raw layer too
+        if await thumbnails.fetched_recently(session, [target]):
+            return
     await scheduler.enqueue_urls(
         session,
         [target],
@@ -158,7 +171,7 @@ async def _follow_redirect(session: AsyncSession, job: Job, target: str) -> None
         job.priority,
         job_type=job.type,
         extra_payload=extra,
-        skip_done_within=timedelta(days=1),
+        skip_done_within=window,
     )
 
 

@@ -31,6 +31,8 @@ DEFAULTS: dict[str, Any] = {
     "llm_budget_warn_fraction": 0.8,
     "html_archive_quota_gb": 100,
     "html_keep_first_pages": 500,  # always archive the first pages of every domain
+    "capture_thumbnails": True,  # one small colour image per product page
+    "thumbnail_px": 256,  # long side
     "html_keep_sample_fraction": 0.02,  # ...and a random sample of all others
     # Identifies the crawler honestly; robots.txt rules for this product token apply.
     "user_agent": "PriceOfSizeBot/0.1",
@@ -132,6 +134,8 @@ VALIDATORS: dict[str, Any] = {
     "llm_models": _llm_models,
     "html_archive_quota_gb": _number_in(0),
     "html_keep_first_pages": _int_in(0, 1_000_000),
+    "capture_thumbnails": lambda v: isinstance(v, bool),
+    "thumbnail_px": _int_in(32, 1024),
     "postgres_disk_budget_gb": _number_in(1),
     "coordinator.run_worker": lambda v: isinstance(v, bool),
     "heartbeat_interval_s": _number_in(2, 600),
