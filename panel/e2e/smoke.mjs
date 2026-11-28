@@ -50,6 +50,20 @@ try {
   await page.getByRole("button", { name: "Queue", exact: true }).click();
   await page.waitForSelector("text=1 queued");
 
+  // sources: an import file is checked, then imported, and the source is listed
+  await page.click('a[href="/sources"]');
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await page.fill('textarea[aria-label="Sources JSON"]', JSON.stringify({ version: 1, sources: [
+    { name: "smoke-shop", status: "paused", config: { sitemaps: ["https://smoke.example.invalid/sitemap.xml"] } },
+  ] }));
+  await page.getByRole("button", { name: "Check", exact: true }).click();
+  await page.waitForSelector("text=Check: this would change");
+  await page.getByRole("button", { name: "Import", exact: true }).last().click();
+  await page.waitForSelector("text=Imported");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.waitForSelector("text=smoke-shop");
+  await shot("sources-imported");
+
   // the settings form: a number saved through the form is there after a reload
   await page.click('a[href="/settings"]');
   const rate = () => page.getByLabel("Start rate per domain", { exact: true });

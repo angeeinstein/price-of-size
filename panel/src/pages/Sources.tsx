@@ -69,6 +69,90 @@ function SourceEditor({ source, onDone }: { source?: SourceRow; onDone: () => vo
   );
 }
 
+type ImportRow = { name: string; change: "created" | "updated" | "unchanged"; status: string;
+  discovered?: { sitemaps?: number; seeds?: number; waiting_for_robots?: number }; discover_error?: string };
+type ImportResult = { dry_run: boolean; sources: ImportRow[] };
+
+/** Accepts the export format ({"version": 1, "sources": [...]}) or a bare list. */
+function parseImport(text: string): unknown[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { throw new Error("not valid JSON"); }
+  const list = Array.isArray(parsed) ? parsed : (parsed as { sources?: unknown })?.sources;
+  if (!Array.isArray(list) || list.length === 0) throw new Error('expected a list of sources or {"sources": [...]}');
+  return list;
+}
+
+function SourceImporter({ onDone }: { onDone: () => void }) {
+  const qc = useQueryClient();
+  const [text, setText] = useState("");
+  const [discover, setDiscover] = useState(true);
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = useMutation({
+    mutationFn: (dryRun: boolean) =>
+      api.post<ImportResult>("/api/admin/sources/import", {
+        sources: parseImport(text) as never, dry_run: dryRun, discover: discover && !dryRun,
+      }),
+    onSuccess: (r) => {
+      setResult(r); setError(null);
+      if (!r.dry_run) { qc.invalidateQueries({ queryKey: ["sources"] }); qc.invalidateQueries({ queryKey: ["jobs"] }); }
+    },
+    onError: (e) => { setResult(null); setError(e instanceof ApiError || e instanceof Error ? e.message : String(e)); },
+  });
+  const readFile = async (f: File | undefined) => { if (f) { setText(await f.text()); setResult(null); } };
+  return (
+    <CardBody className="space-y-3 border-b border-line">
+      <p className="text-sm text-muted">
+        Paste or load a JSON file: a list of sources, each <code>{"{"}"name", "type", "status", "config"{"}"}</code>,
+        or a file from Export. Sources with the same name are replaced; others are left as they are.
+        All are checked first: if one is wrong, nothing is saved.
+      </p>
+      <input type="file" accept="application/json,.json" aria-label="Sources file"
+        onChange={(e) => readFile(e.target.files?.[0])} className="text-sm" />
+      <textarea className="h-48 w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent"
+        value={text} onChange={(e) => { setText(e.target.value); setResult(null); }} aria-label="Sources JSON"
+        placeholder='{"sources": [{"name": "shop", "config": {"sitemaps": ["https://shop.example/sitemap.xml"]}}]}' />
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={discover} onChange={(e) => setDiscover(e.target.checked)} />
+        Start discovery on the active sources after importing
+      </label>
+      {error && <p className="text-sm text-bad">{error}</p>}
+      {result && (
+        <div className="text-sm">
+          <div className="mb-1 font-medium">{result.dry_run ? "Check: this would change" : "Imported"}</div>
+          <ul className="space-y-0.5">
+            {result.sources.map((r) => (
+              <li key={r.name}>
+                <span className="font-mono">{r.name}</span>{" "}
+                <Badge tone={r.change === "unchanged" ? "muted" : "ok"}>{r.change}</Badge>{" "}
+                <span className="text-muted">{r.status}</span>
+                {r.discovered && <span className="text-muted"> · queued {r.discovered.sitemaps ?? 0} sitemaps
+                  {r.discovered.waiting_for_robots ? `, ${r.discovered.waiting_for_robots} domains wait for robots.txt` : ""}</span>}
+                {r.discover_error && <span className="text-bad"> · {r.discover_error}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="flex gap-2">
+        <Button variant="outline" disabled={!text.trim() || run.isPending} onClick={() => run.mutate(true)}>Check</Button>
+        <Button disabled={!text.trim() || run.isPending} onClick={() => run.mutate(false)}>Import</Button>
+        <Button variant="outline" onClick={onDone}>Close</Button>
+      </div>
+    </CardBody>
+  );
+}
+
+function exportSources(rows: SourceRow[]) {
+  const body = { version: 1, sources: rows.map(({ name, type, status, config }) => ({ name, type, status, config })) };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(body, null, 2) + "\n"], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `sources-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 type Deferral = { reason?: string; note?: string; retry_with?: string; checked_on?: string };
 
 function DeferralLine({ config }: { config: Record<string, unknown> }) {
@@ -88,6 +172,7 @@ export function SourcesPage() {
   const sources = useQuery({ queryKey: ["sources"], queryFn: () => api.get<SourceRow[]>("/api/admin/sources") });
   const [editing, setEditing] = useState<string | null>(null);
   const [msg, setMsg] = useState<Record<string, string>>({});
+  const [discoveringAll, setDiscoveringAll] = useState(false);
   const discover = useMutation({
     mutationFn: (name: string) =>
       api.post<{ sitemaps: number; seeds: number; waiting_for_robots: number }>(`/api/admin/sources/${encodeURIComponent(name)}/discover`),
@@ -97,13 +182,31 @@ export function SourcesPage() {
       qc.invalidateQueries({ queryKey: ["jobs"] }); },
     onError: (e, name) => setMsg({ ...msg, [name]: e instanceof ApiError ? e.message : String(e) }),
   });
+  // one after the other, so each message lands and the coordinator is not hit 20 times at once
+  const discoverAll = async () => {
+    setDiscoveringAll(true);
+    try {
+      for (const s of sources.data?.filter((x) => x.status === "active") ?? []) {
+        await discover.mutateAsync(s.name).catch(() => undefined);
+      }
+    } finally { setDiscoveringAll(false); }
+  };
   return (
     <>
       <PageTitle title="Sources" subtitle="Where URLs come from: sitemaps, seeds and which pages count as products"
-        action={admin && <Button onClick={() => setEditing("__new__")}>New source</Button>} />
+        action={admin && (
+          <div className="flex gap-2">
+            <Button variant="outline" disabled={discoveringAll || !sources.data?.some((s) => s.status === "active")}
+              onClick={discoverAll}>{discoveringAll ? "Discovering..." : "Discover all active"}</Button>
+            <Button variant="outline" disabled={!sources.data?.length} onClick={() => exportSources(sources.data ?? [])}>Export</Button>
+            <Button variant="outline" onClick={() => setEditing("__import__")}>Import</Button>
+            <Button onClick={() => setEditing("__new__")}>New source</Button>
+          </div>
+        )} />
       <Card>
         {editing === "__new__" && <SourceEditor onDone={() => setEditing(null)} />}
-        {sources.data?.length === 0 && editing !== "__new__" ? <Empty>No sources yet.</Empty> : null}
+        {editing === "__import__" && <SourceImporter onDone={() => setEditing(null)} />}
+        {sources.data?.length === 0 && !editing ? <Empty>No sources yet.</Empty> : null}
         {sources.data?.map((s) => (
           <div key={s.name} className="border-b border-line last:border-0">
             {editing === s.name ? <SourceEditor source={s} onDone={() => setEditing(null)} /> : (
