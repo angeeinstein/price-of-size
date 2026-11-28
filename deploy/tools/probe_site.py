@@ -11,12 +11,14 @@ Prints a short report to paste into a conversation or an issue.
 
 import argparse
 import gzip
+import html
 import random
 import re
 import sys
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
 UA = "PriceOfSizeBot/0.1"
@@ -60,7 +62,13 @@ def robots_groups(text: str) -> list[tuple[str, list[str]]]:
 
 
 def locs(xml: bytes) -> list[str]:
-    return [m.decode().strip() for m in re.findall(rb"<loc>\s*([^<]+?)\s*</loc>", xml)]
+    """<loc> values with entities resolved (&amp;), any namespace prefix."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:  # broken XML: a best effort
+        found = re.findall(rb"<(?:\w+:)?loc>\s*([^<]+?)\s*</(?:\w+:)?loc>", xml)
+        return [html.unescape(m.decode("utf-8", "replace")).strip() for m in found]
+    return [el.text.strip() for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "loc" and el.text]
 
 
 def page_report(url: str, ua: str) -> None:

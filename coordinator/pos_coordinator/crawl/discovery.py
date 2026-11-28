@@ -93,7 +93,8 @@ def in_sample(url: str, share: float | None, key_pattern: "re.Pattern[str] | Non
         return True
     key = url
     if key_pattern is not None and (m := key_pattern.search(url)):
-        key = m.group(1) if m.groups() else m.group(0)
+        # the first group, unless it took no part in the match (an alternative)
+        key = m.group(1) if m.re.groups and m.group(1) is not None else m.group(0)
     h = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
     return h < share * 2**64
 

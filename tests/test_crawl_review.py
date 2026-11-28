@@ -514,6 +514,11 @@ async def test_a_source_sample_is_stable_and_keyed(sessionmaker):
     assert at == jp
     assert 0.25 < sum(at) / len(at) < 0.35
     assert discovery.in_sample("https://x.example/p/1", None, None)
+    # a first group that took no part in the match: the whole match is the key
+    alt = re.compile(r"(?:/item/(\d+)|/p/\d+)$")
+    assert discovery.in_sample("https://x.example/p/123", 0.5, alt) == discovery.in_sample(
+        "https://y.example/p/123", 0.5, alt
+    )
 
     async with sessionmaker() as s:
         src = Source(
