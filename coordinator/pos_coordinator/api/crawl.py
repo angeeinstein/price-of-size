@@ -199,9 +199,16 @@ class SourceIn(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
-class SourceImportItem(SourceIn):
+class SourceImportItem(BaseModel):
+    """One source in an import. Type and status left out keep the existing source's
+    (a hand-written list must not re-activate a deferred shop); new sources default
+    to an active scraper."""
+
     model_config = ConfigDict(extra="forbid")  # a typo ("configs") is an error, not a no-op
     name: str = Field(min_length=1, max_length=100)
+    type: str | None = Field(None, pattern="^(dataset|api|scraper|reference)$")
+    status: str | None = Field(None, pattern="^(active|paused|disabled|deferred)$")
+    config: dict[str, Any] = Field(default_factory=dict)
 
 
 class SourcesImport(BaseModel):
@@ -223,6 +230,11 @@ def _source_view(s: Source) -> dict[str, Any]:
         "config": s.config,
         "created_at": s.created_at,
     }
+
+
+def _crawl_config(config: dict[str, Any]) -> dict[str, Any]:
+    """What decides what a source fetches (its deferral record and priority do not)."""
+    return {k: v for k, v in (config or {}).items() if k not in ("deferred", "priority")}
 
 
 def _check_source(name: str, body: SourceIn) -> None:
@@ -289,14 +301,23 @@ async def put_source(name: str, body: SourceIn, admin: CurrentAdmin, session: Se
 async def import_sources(body: SourcesImport, admin: CurrentAdmin, session: Session):
     """Create or replace many sources at once (all or nothing), optionally followed by
     discovery of the active ones. Sources not in the file are left as they are."""
+    existing = {src.name: src for src in (await session.execute(select(Source))).scalars().all()}
     errors: dict[str, str] = {}
     seen: set[str] = set()
+    resolved: list[tuple[str, SourceIn]] = []
     for item in body.sources:
         if item.name in seen:
             errors[item.name] = "listed twice"
         seen.add(item.name)
+        old = existing.get(item.name)
+        full = SourceIn(
+            type=item.type or (old.type if old else "scraper"),
+            status=item.status or (old.status if old else "active"),
+            config=item.config,
+        )
+        resolved.append((item.name, full))
         try:
-            _check_source(item.name, item)
+            _check_source(item.name, full)
         except (discovery.SourceConfigError, deferral.DeferralError) as e:
             errors.setdefault(item.name, str(e))
     if errors:
@@ -304,11 +325,25 @@ async def import_sources(body: SourcesImport, admin: CurrentAdmin, session: Sess
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "; ".join(f"{n}: {e}" for n, e in errors.items()),
         )
+    # the same shop under another name: pages are fetched once anyway, sitemaps would not be
+    crawl_configs = {
+        name: _crawl_config(src.config) for name, src in existing.items() if name not in seen
+    }
+    for name, full in resolved:
+        crawl_configs.setdefault(name, _crawl_config(full.config))
     results: list[dict[str, Any]] = []
     saved: list[Source] = []
-    for item in body.sources:
-        src, change = await _save_source(session, item.name, item, admin, "source.import")
-        results.append({"name": item.name, "change": change, "status": item.status})
+    for name, full in resolved:
+        src, change = await _save_source(session, name, full, admin, "source.import")
+        row: dict[str, Any] = {"name": name, "change": change, "status": full.status}
+        twins = sorted(
+            other
+            for other, cfg in crawl_configs.items()
+            if other != name and cfg and cfg == _crawl_config(full.config)
+        )
+        if twins:
+            row["warning"] = f"same crawl config as {', '.join(twins)}"
+        results.append(row)
         saved.append(src)
     if body.dry_run:
         await session.rollback()

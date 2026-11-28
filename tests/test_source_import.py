@@ -90,3 +90,32 @@ async def test_import_can_start_discovery_of_active_sources(admin, sessionmaker)
         assert any(t == "fetch_robots" for t, _ in jobs)  # a waits for robots.txt first
         actions = (await s.execute(select(AuditLog.action, AuditLog.target))).all()
     assert ("source.import", "a") in actions and ("source.discover", "a") in actions
+
+
+async def test_a_missing_status_keeps_the_existing_one(admin):
+    """A hand-written list must not re-activate a deferred shop."""
+    await admin.put("/api/admin/sources/blocked", json={"status": "deferred", "config": DEFER})
+    r = await admin.post(
+        "/api/admin/sources/import",
+        json={"sources": [{"name": "blocked", "config": DEFER}, {"name": "fresh", "config": SHOP}]},
+    )
+    assert r.status_code == 200, r.text
+    rows = await _names(admin)
+    assert rows["blocked"]["status"] == "deferred" and rows["fresh"]["status"] == "active"
+
+
+async def test_the_same_shop_under_another_name_is_flagged(admin):
+    await admin.put("/api/admin/sources/ikea-pl", json={"config": SHOP})
+    r = await admin.post(
+        "/api/admin/sources/import",
+        json={
+            "dry_run": True,
+            "sources": [
+                {"name": "IKEA-PL", "config": {**SHOP, "priority": 3}},
+                {"name": "other", "config": {**SHOP, "product_url_pattern": "/q/"}},
+            ],
+        },
+    )
+    rows = {x["name"]: x for x in r.json()["sources"]}
+    assert rows["IKEA-PL"]["warning"] == "same crawl config as ikea-pl"
+    assert "warning" not in rows["other"]

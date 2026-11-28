@@ -70,7 +70,7 @@ function SourceEditor({ source, onDone }: { source?: SourceRow; onDone: () => vo
 }
 
 type ImportRow = { name: string; change: "created" | "updated" | "unchanged"; status: string;
-  discovered?: { sitemaps?: number; seeds?: number; waiting_for_robots?: number }; discover_error?: string };
+  discovered?: { sitemaps?: number; seeds?: number; waiting_for_robots?: number }; discover_error?: string; warning?: string };
 type ImportResult = { dry_run: boolean; sources: ImportRow[] };
 
 /** Accepts the export format ({"version": 1, "sources": [...]}) or a bare list. */
@@ -104,8 +104,9 @@ function SourceImporter({ onDone }: { onDone: () => void }) {
     <CardBody className="space-y-3 border-b border-line">
       <p className="text-sm text-muted">
         Paste or load a JSON file: a list of sources, each <code>{"{"}"name", "type", "status", "config"{"}"}</code>,
-        or a file from Export. Sources with the same name are replaced; others are left as they are.
-        All are checked first: if one is wrong, nothing is saved.
+        or a file from Export. A source with the same name is replaced (a missing type or status keeps
+        the current one); others are left as they are. All are checked first: if one is wrong,
+        nothing is saved.
       </p>
       <input type="file" accept="application/json,.json" aria-label="Sources file"
         onChange={(e) => readFile(e.target.files?.[0])} className="text-sm" />
@@ -129,6 +130,7 @@ function SourceImporter({ onDone }: { onDone: () => void }) {
                 {r.discovered && <span className="text-muted"> · queued {r.discovered.sitemaps ?? 0} sitemaps
                   {r.discovered.waiting_for_robots ? `, ${r.discovered.waiting_for_robots} domains wait for robots.txt` : ""}</span>}
                 {r.discover_error && <span className="text-bad"> · {r.discover_error}</span>}
+                {r.warning && <span className="text-warn"> · {r.warning}</span>}
               </li>
             ))}
           </ul>

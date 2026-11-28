@@ -341,9 +341,11 @@ can be run as often as wanted. Sitemaps count per source: sources sharing one in
 or image is fetched once whichever source found it.
 
 **Many sources at once.** The Sources page exports all sources as one JSON file
-and imports such a file (or a hand-written list) back: sources with the same name
-are replaced, others are left as they are, and nothing is saved if one of them is
-wrong. **Check** shows what would change; the import can start discovery of the
+and imports such a file (or a hand-written list) back: a source with the same name
+is replaced (its config as a whole; a missing `type` or `status` keeps the current
+one, so a list without statuses never re-activates a deferred shop), others are left
+as they are, and nothing is saved if one of them is wrong. A new source with the
+same crawl config as an existing one under another name is flagged. **Check** shows what would change; the import can start discovery of the
 active ones. Through the API:
 
 ```bash
