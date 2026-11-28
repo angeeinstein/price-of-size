@@ -287,3 +287,14 @@ def test_sitemap_limits_and_hostile_xml():
 def test_robots_sitemap_lines():
     txt = "User-agent: *\nDisallow:\nSitemap: https://s.example/sm.xml # main\nsitemap: ftp://x\n"
     assert robots.sitemaps(txt) == ["https://s.example/sm.xml"]
+
+
+def test_fastly_client_challenge_is_a_block():
+    """Hornbach (2026-11): even robots.txt answers 200 with Fastly's JS challenge."""
+    page = (
+        '<!DOCTYPE html><html lang="en"><head><link href="/_fs-ch-1T1wmsGaOgGaSxcX/assets/'
+        'styles.css" rel="stylesheet" /><title>Client Challenge</title></head><body>'
+        "<noscript>JavaScript is disabled in your browser.</noscript></body></html>"
+    )
+    assert blocks.classify(200, page) == blocks.Verdict("blocked", "botwall:fastly")
+    assert blocks.classify(200, "<title>Client challenges for teams | Shop</title>").kind == "ok"

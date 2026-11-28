@@ -3,8 +3,9 @@
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pos_coordinator import runtime_settings
 from pos_coordinator.api.deps import CurrentAdmin, CurrentViewer, SensitiveAdmin, Session
@@ -198,6 +199,29 @@ class SourceIn(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class SourceImportItem(BaseModel):
+    """One source in an import. Type and status left out keep the existing source's
+    (a hand-written list must not re-activate a deferred shop); new sources default
+    to an active scraper."""
+
+    model_config = ConfigDict(extra="forbid")  # a typo ("configs") is an error, not a no-op
+    name: str = Field(min_length=1, max_length=100)
+    type: str | None = Field(None, pattern="^(dataset|api|scraper|reference)$")
+    status: str | None = Field(None, pattern="^(active|paused|disabled|deferred)$")
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class SourcesImport(BaseModel):
+    """The panel's export format ({"version": 1, "sources": [...]}), or the same list
+    sent by hand. All sources are checked first; nothing is written if one is wrong."""
+
+    model_config = ConfigDict(extra="forbid")
+    version: int = 1
+    sources: list[SourceImportItem] = Field(min_length=1, max_length=500)
+    dry_run: bool = False  # check and report what would change, write nothing
+    discover: bool = False  # afterwards, start discovery on every imported active source
+
+
 def _source_view(s: Source) -> dict[str, Any]:
     return {
         "name": s.name,
@@ -208,26 +232,39 @@ def _source_view(s: Source) -> dict[str, Any]:
     }
 
 
-@router.put("/sources/{name}")
-async def put_source(name: str, body: SourceIn, admin: CurrentAdmin, session: Session):
+def _crawl_config(config: dict[str, Any]) -> dict[str, Any]:
+    """What decides what a source fetches (its deferral record and priority do not)."""
+    return {k: v for k, v in (config or {}).items() if k not in ("deferred", "priority")}
+
+
+def _check_source(name: str, body: SourceIn) -> None:
+    """Raises SourceConfigError or DeferralError for a source that cannot be saved."""
     if not name or len(name) > 100:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad source name")
-    try:
-        if body.type == "api":
-            apisources.validate_config(body.config)
-        else:
-            discovery.validate_config(body.config)
-        if body.status == "deferred":
-            deferral.validate(body.config)
-    except (discovery.SourceConfigError, deferral.DeferralError) as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
+        raise discovery.SourceConfigError("bad source name")
+    if body.type == "api":
+        apisources.validate_config(body.config)
+    else:
+        discovery.validate_config(body.config)
+    if body.status == "deferred":
+        deferral.validate(body.config)
+
+
+async def _save_source(
+    session: AsyncSession, name: str, body: SourceIn, admin: Any, action: str
+) -> tuple[Source, str]:
+    """Create or replace a source (checked already). Returns it and what happened:
+    created, updated or unchanged."""
     src = (await session.execute(select(Source).where(Source.name == name))).scalar_one_or_none()
     if src is None:
         src = Source(name=name, type=body.type, status=body.status, config=body.config)
         session.add(src)
+        change = "created"
+    elif (src.type, src.status, src.config) == (body.type, body.status, body.config):
+        change = "unchanged"
     else:
         src.type, src.status, src.config = body.type, body.status, body.config
-    details = body.model_dump()
+        change = "updated"
+    details = body.model_dump(include={"type", "status", "config"})
     if body.status in STOPPED:
         # a deferred (or disabled) shop gets no further requests: its queued fetches end
         cancelled = await session.execute(
@@ -245,9 +282,97 @@ async def put_source(name: str, body: SourceIn, admin: CurrentAdmin, session: Se
             )
         )
         details["cancelled_jobs"] = cancelled.rowcount
-    session.add(AuditLog(actor=admin.name, action="source.put", target=name, details=details))
+    # saving a stopped source again still ends jobs that came back to the queue
+    if change != "unchanged" or details.get("cancelled_jobs"):
+        session.add(AuditLog(actor=admin.name, action=action, target=name, details=details))
+    return src, change
+
+
+@router.put("/sources/{name}")
+async def put_source(name: str, body: SourceIn, admin: CurrentAdmin, session: Session):
+    try:
+        _check_source(name, body)
+    except (discovery.SourceConfigError, deferral.DeferralError) as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
+    src, _ = await _save_source(session, name, body, admin, "source.put")
     await session.commit()
     return _source_view(src)
+
+
+@router.post("/sources/import")
+async def import_sources(body: SourcesImport, admin: CurrentAdmin, session: Session):
+    """Create or replace many sources at once (all or nothing), optionally followed by
+    discovery of the active ones. Sources not in the file are left as they are."""
+    existing = {src.name: src for src in (await session.execute(select(Source))).scalars().all()}
+    errors: dict[str, str] = {}
+    seen: set[str] = set()
+    resolved: list[tuple[str, SourceIn]] = []
+    for item in body.sources:
+        if item.name in seen:
+            errors[item.name] = "listed twice"
+        seen.add(item.name)
+        old = existing.get(item.name)
+        full = SourceIn(
+            type=item.type or (old.type if old else "scraper"),
+            status=item.status or (old.status if old else "active"),
+            config=item.config,
+        )
+        resolved.append((item.name, full))
+        try:
+            _check_source(item.name, full)
+        except (discovery.SourceConfigError, deferral.DeferralError) as e:
+            errors.setdefault(item.name, str(e))
+    if errors:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "; ".join(f"{n}: {e}" for n, e in errors.items()),
+        )
+    # the same shop under another name: pages are fetched once anyway, sitemaps would not be
+    crawl_configs = {
+        name: _crawl_config(src.config) for name, src in existing.items() if name not in seen
+    }
+    for name, full in resolved:
+        crawl_configs.setdefault(name, _crawl_config(full.config))
+    results: list[dict[str, Any]] = []
+    saved: list[Source] = []
+    for name, full in resolved:
+        src, change = await _save_source(session, name, full, admin, "source.import")
+        row: dict[str, Any] = {"name": name, "change": change, "status": full.status}
+        twins = sorted(
+            other
+            for other, cfg in crawl_configs.items()
+            if other != name and cfg and cfg == _crawl_config(full.config)
+        )
+        if twins:
+            row["warning"] = f"same crawl config as {', '.join(twins)}"
+        results.append(row)
+        saved.append(src)
+    if body.dry_run:
+        await session.rollback()
+        return {"dry_run": True, "sources": results}
+    await session.commit()
+    if body.discover:
+        for src, row in zip(saved, results, strict=True):
+            if src.status != "active":
+                continue
+            try:
+                if src.type == "api":
+                    row["discovered"] = await apisources.discover(session, src)
+                else:
+                    row["discovered"] = await discovery.discover(session, src)
+            except discovery.SourceConfigError as e:
+                row["discover_error"] = str(e)
+                continue
+            session.add(
+                AuditLog(
+                    actor=admin.name,
+                    action="source.discover",
+                    target=src.name,
+                    details=row["discovered"],
+                )
+            )
+            await session.commit()
+    return {"dry_run": False, "sources": results}
 
 
 @router.get("/sources")

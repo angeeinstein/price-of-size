@@ -25,6 +25,8 @@ BLOCK_MARKERS: list[tuple[str, re.Pattern[str]]] = [
     ("botwall:perimeterx", re.compile(r"perimeterx|px-captcha|_pxCaptcha", re.I)),
     ("botwall:akamai", re.compile(r"Access Denied</h1>.*Reference&#32;&#35;", re.I | re.S)),
     ("botwall:imperva", re.compile(r"Incapsula incident ID|_Incapsula_Resource", re.I)),
+    # Fastly's JavaScript challenge, served with status 200 (Hornbach, 2026-11)
+    ("botwall:fastly", re.compile(r"<title>\s*Client Challenge\s*</title>|/_fs-ch-", re.I)),
     (
         "botwall:generic",
         re.compile(

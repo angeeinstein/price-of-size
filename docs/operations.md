@@ -336,7 +336,25 @@ For a domain whose robots.txt is not known yet, `discover` queues robots.txt
 (and the seeds) and the sitemaps follow by themselves once it arrives: those its
 `Sitemap:` lines name on the shop's own hosts, or `/sitemap.xml` if there are
 none. Sitemaps and pages fetched recently are not queued again, so `discover`
-can be run as often as wanted.
+can be run as often as wanted. Sitemaps count per source: sources sharing one index
+(IKEA's, for every country) each follow it with their own patterns, while a page
+or image is fetched once whichever source found it.
+
+**Many sources at once.** The Sources page exports all sources as one JSON file
+and imports such a file (or a hand-written list) back: a source with the same name
+is replaced (its config as a whole; a missing `type` or `status` keeps the current
+one, so a list without statuses never re-activates a deferred shop), others are left
+as they are, and nothing is saved if one of them is wrong. A new source with the
+same crawl config as an existing one under another name is flagged. **Check** shows what would change; the import can start discovery of the
+active ones. Through the API:
+
+```bash
+curl -X POST https://pos.example.org/api/admin/sources/import -H "Authorization: Bearer $POS_ADMIN_TOKEN" \
+  -H 'content-type: application/json' -d '{"dry_run": true, "discover": false, "sources": [
+    {"name": "lidl", "config": {"sitemaps": ["https://www.lidl.at/p/export/AT/de/product_sitemap.xml.gz"]}},
+    {"name": "rei", "status": "deferred", "config": {"domains": ["www.rei.com"],
+     "deferred": {"reason": "bot_block", "retry_with": "permission"}}}]}'
+```
 
 ### API sources: Wikidata
 

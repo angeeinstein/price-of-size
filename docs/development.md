@@ -204,6 +204,8 @@ In this order, because capture is the part that cannot be repeated later:
       image host's robots.txt and rate; a WebP of `thumbnail_px` (256) in raw kind
       `thumbnail`, raw fetch mode `image`; linked to the page by `main_image` in its snippets
 - [x] Source sampling (`sample_share`, `sample_key_pattern`) and `deploy/tools/probe_site.py`
+- [x] Sources import and export (`POST /api/admin/sources/import`, Sources page):
+      all or nothing, with a dry run and optional discovery; sitemap jobs per source
 - [ ] Scheduled re-fetch of a sample (price and rating history)
 - [ ] Size model columns (offer, product, measurement; expand-only: `basis` and
       `net_or_gross` stay until a later release, the new `subject` and `mass_kind`
