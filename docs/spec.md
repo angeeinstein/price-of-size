@@ -142,7 +142,7 @@ An armrest cover then drops out of dimension plots and stays in mass plots.
 0. Only rows that describe the priced unit qualify: `scope = priced_unit`, or `per_piece` when the offer is a single piece (`pack_count` 1 or empty). Price and size must describe the same thing; a per-piece row of a six-pack never meets the pack price.
 1. Use the item's in-use measurement (`subject = item`, `state = in_use` or `unknown`, `range_role` exact, nominal or max).
 2. Else, for `fit_relation = encloses` only, the `fits_target` row, marked as imputed.
-3. Else the package (summed over `package_no` for multi-package products), marked as package-based.
+3. Else the package, marked as package-based. A multi-package product has no single box: its bounding-box volume is the sum of the packages' a·b·c, its mass the sum of their masses, its longest dimension the largest package's a, its characteristic length (Σ volume)^(1/3); shape factors stay empty. Axes are never added up (two 1 m cubes are 2 m³, not a 2×2×2 m box).
 4. Else, for a multipack of identical pieces, the per-piece mass and volume times `pack_count`, marked as scaled; box dimensions are not scaled (six glasses side by side have no single box).
 5. Rows with `subject` part, interior, yield or install_space never become the size.
 
