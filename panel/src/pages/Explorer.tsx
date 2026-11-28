@@ -3,11 +3,12 @@ import { useState } from "react";
 import { PageTitle } from "@/components/Layout";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Empty } from "@/components/ui/table";
-import { api } from "@/lib/api";
+import { api, type SourceRow } from "@/lib/api";
 
 type Scatter = {
   x: string;
   n: number;
+  total: number;  // every product with a price and this scalar; n of them are drawn
   points: { id: string; t: string | null; s: string | null; p: number; x: number }[];
   fit: { slope: number; intercept: number } | null;
 };
@@ -70,7 +71,12 @@ function LogLog({ data, unit }: { data: Scatter; unit: string }) {
 
 export function ExplorerPage() {
   const [x, setX] = useState("mass");
-  const q = useQuery({ queryKey: ["scatter", x], queryFn: () => api.get<Scatter>(`/api/panel/scatter?x=${x}&limit=5000`) });
+  const [source, setSource] = useState("");
+  const [limit, setLimit] = useState(5000);
+  const sources = useQuery({ queryKey: ["sources"], queryFn: () => api.get<SourceRow[]>("/api/admin/sources") });
+  const params = new URLSearchParams({ x, limit: String(limit), ...(source ? { source } : {}) });
+  const q = useQuery({ queryKey: ["scatter", x, source, limit], queryFn: () => api.get<Scatter>(`/api/panel/scatter?${params}`) });
+  const select = "h-8 rounded-md border border-line bg-panel px-2 text-sm";
   const scalar = SCALARS[x];
   return (
     <>
@@ -78,12 +84,23 @@ export function ExplorerPage() {
       <Card>
         <CardHeader
           title={`Price vs. ${scalar.label.toLowerCase()}`}
-          subtitle={q.data ? `${q.data.n.toLocaleString()} products${q.data.fit ? ` · log-log slope ${q.data.fit.slope.toFixed(2)}` : ""}` : "…"}
+          subtitle={q.data ? (q.data.n < q.data.total
+            ? `${q.data.n.toLocaleString()} of ${q.data.total.toLocaleString()} products shown (a fixed sample)`
+            : `${q.data.total.toLocaleString()} products`)
+            + (q.data.fit ? ` · log-log slope ${q.data.fit.slope.toFixed(2)} over all ${q.data.total.toLocaleString()}` : "") : "…"}
           action={
-            <select value={x} onChange={(e) => setX(e.target.value)} aria-label="Size scalar"
-              className="h-8 rounded-md border border-line bg-panel px-2 text-sm">
-              {Object.entries(SCALARS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
+            <div className="flex gap-2">
+              <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source" className={select}>
+                <option value="">all sources</option>
+                {sources.data?.filter((s) => s.status !== "deferred").map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
+              </select>
+              <select value={limit} onChange={(e) => setLimit(Number(e.target.value))} aria-label="Points shown" className={select}>
+                {[2000, 5000, 20000].map((n) => <option key={n} value={n}>{n.toLocaleString()} points</option>)}
+              </select>
+              <select value={x} onChange={(e) => setX(e.target.value)} aria-label="Size scalar" className={select}>
+                {Object.entries(SCALARS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              </select>
+            </div>
           }
         />
         <CardBody>

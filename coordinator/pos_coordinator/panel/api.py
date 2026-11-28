@@ -423,17 +423,16 @@ async def scatter(
     source: str | None = None,
 ):
     """Price against a size scalar, one point per product: its canonical price and its
-    most trustworthy measurement (no implausibility flags; product > unknown > package)."""
-    import math
+    most trustworthy measurement (no implausibility flags; product > unknown > package).
 
+    `total` and the log-log `fit` cover every such product; `points` is a sample of at
+    most `limit`, the same one on every load (ordered by a hash of the id, not random)."""
     if x not in SCALARS:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"x must be one of {list(SCALARS)}"
         )
     limit = max(1, min(limit, 20000))
-    rows = (
-        await session.execute(
-            text(f"""
+    pts = f"""
         SELECT p.id, p.title, p.source, p.canonical_price_eur::float AS price, best.x
         FROM product p
         JOIN LATERAL (
@@ -446,20 +445,28 @@ async def scatter(
             LIMIT 1
         ) best ON true
         WHERE p.canonical_price_eur > 0 AND (CAST(:source AS text) IS NULL OR p.source = :source)
-        ORDER BY random()
-        LIMIT :limit
-    """),
-            {"source": source, "limit": limit},
+    """
+    params = {"source": source, "limit": limit}
+    rows = (
+        await session.execute(
+            text(f"WITH pts AS ({pts}) SELECT * FROM pts ORDER BY md5(id::text) LIMIT :limit"),
+            params,
         )
     ).all()
+    agg = (
+        await session.execute(
+            text(f"""
+        WITH pts AS ({pts})
+        SELECT count(*) AS total,
+               regr_slope(log(price::numeric), log(x::numeric)) AS slope,
+               regr_intercept(log(price::numeric), log(x::numeric)) AS intercept
+        FROM pts
+    """),
+            params,
+        )
+    ).one()
     points = [{"id": r.id, "t": r.title, "s": r.source, "p": r.price, "x": r.x} for r in rows]
     fit = None
-    if len(points) >= 3:
-        lx = [math.log10(pt["x"]) for pt in points]
-        ly = [math.log10(pt["p"]) for pt in points]
-        mx, my = sum(lx) / len(lx), sum(ly) / len(ly)
-        sxx = sum((a - mx) ** 2 for a in lx)
-        if sxx > 0:
-            slope = sum((a - mx) * (b - my) for a, b in zip(lx, ly, strict=True)) / sxx
-            fit = {"slope": slope, "intercept": my - slope * mx}
-    return {"x": x, "n": len(points), "points": points, "fit": fit}
+    if agg.total >= 3 and agg.slope is not None:
+        fit = {"slope": float(agg.slope), "intercept": float(agg.intercept)}
+    return {"x": x, "n": len(points), "total": agg.total, "points": points, "fit": fit}
