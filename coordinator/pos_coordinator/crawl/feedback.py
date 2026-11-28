@@ -126,7 +126,10 @@ def _apply_one(session, job: Job, ds: DomainState, eg: DomainEgressState, out, n
             first = now + timedelta(seconds=ds.robots_crawl_delay_s)
             eg.next_slot_at = max(eg.next_slot_at or first, first)
     else:
-        if job.type != "fetch_image":  # pages count (first pages kept, slow start)
+        # Pages count (first pages kept, slow start). Images count only until the
+        # domain has left slow start, so an image-only host (a CDN) is not serialised
+        # for ever; on a shop's own host they shift "first pages" by at most that many.
+        if job.type != "fetch_image" or (ds.pages_fetched or 0) < scheduler.SLOW_START_PAGES:
             ds.pages_fetched = (ds.pages_fetched or 0) + 1
         ds.last_fetch_at = now
     _apply_rate(session, ds, eg, out, now, cfg, job)

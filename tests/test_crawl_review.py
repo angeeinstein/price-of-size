@@ -617,3 +617,26 @@ async def test_a_redirect_to_an_image_fetched_this_year_is_not_queued(sessionmak
         await feedback._follow_redirect(s, job, "https://shop.example/img/b.jpg")
         n = (await s.execute(select(func.count()).where(Job.type == "fetch_image"))).scalar_one()
     assert n == 0
+
+
+async def test_images_count_as_fetches_only_until_slow_start_ends(sessionmaker):
+    """An image-only host (a CDN) must leave slow start; on a shop's own host,
+    images do not keep eating the 'first pages' HTML budget (Codex)."""
+    async with sessionmaker() as s:
+        n = await _node(s)
+        cfg = await _cfg(s)
+        urls_ = [f"https://cdn.example/i/{i}.jpg" for i in range(scheduler.SLOW_START_PAGES + 3)]
+        await scheduler.enqueue_urls(s, urls_, "t", job_type="fetch_image")
+        await _ready(s, "cdn.example", pages_fetched=0)
+        jobs = (await s.execute(select(Job).where(Job.type == "fetch_image"))).scalars().all()
+        for job in jobs:
+            job.status = "leased"
+            r = JobResult(
+                job_id=job.id,
+                attempt=1,
+                outcome=JobOutcome.done,
+                output={"verdict": "ok", "status": 200},
+            )
+            await feedback.apply(s, n, {job.id: job}, [r], cfg)
+        d = await s.get(DomainState, "cdn.example")
+        assert d.pages_fetched == scheduler.SLOW_START_PAGES  # out of slow start, then no more
