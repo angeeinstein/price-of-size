@@ -589,3 +589,31 @@ async def test_robots_is_checked_against_the_literal_image_address(sessionmaker)
         assert await scheduler.lease_fetch(s, n, ["fetch_image"], 5, cfg) == []
         await s.refresh(job)
         assert (job.status, job.last_error) == ("failed", "robots_disallowed")
+
+
+async def test_a_redirect_to_an_image_fetched_this_year_is_not_queued(sessionmaker):
+    from datetime import UTC, datetime
+
+    from pos_coordinator.models import RawFetch
+    from pos_shared.ids import uuid7
+
+    async with sessionmaker() as s:
+        s.add(
+            RawFetch(
+                id=uuid7(),
+                fetched_at=datetime.now(UTC),
+                url="https://shop.example/img/b.jpg",
+                status=200,
+                mode="image",
+                source="x",
+            )
+        )
+        job = Job(
+            type="fetch_image",
+            payload={"url": "https://shop.example/img/a.jpg", "source": "x", "px": 256},
+            domain="shop.example",
+            priority=0,
+        )
+        await feedback._follow_redirect(s, job, "https://shop.example/img/b.jpg")
+        n = (await s.execute(select(func.count()).where(Job.type == "fetch_image"))).scalar_one()
+    assert n == 0

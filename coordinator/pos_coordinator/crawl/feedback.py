@@ -153,8 +153,14 @@ async def _follow_redirect(session: AsyncSession, job: Job, target: str) -> None
     for key in ("depth", "px"):  # a sitemap keeps its nesting depth, an image its size
         if job.payload.get(key) is not None:
             extra[key] = job.payload[key]
+    window = timedelta(days=1)
     if job.type == "fetch_image":
+        from pos_coordinator.crawl import thumbnails
+
         extra["fetch_url"] = target  # the Location as given (signed CDN URLs)
+        window = thumbnails.REFETCH  # an image once a year, by the raw layer too
+        if await thumbnails.fetched_recently(session, [target]):
+            return
     await scheduler.enqueue_urls(
         session,
         [target],
@@ -162,7 +168,7 @@ async def _follow_redirect(session: AsyncSession, job: Job, target: str) -> None
         job.priority,
         job_type=job.type,
         extra_payload=extra,
-        skip_done_within=timedelta(days=1),
+        skip_done_within=window,
     )
 
 

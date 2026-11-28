@@ -60,7 +60,7 @@ async def process_results(
         by_source.setdefault((job.payload.get("source"), job.priority), []).append(
             out["main_image"]
         )
-    fetched = await _fetched_recently(session, [u for imgs in by_source.values() for u in imgs])
+    fetched = await fetched_recently(session, [u for imgs in by_source.values() for u in imgs])
     queued = 0
     for (source, priority), images in by_source.items():
         images = [u for u in images if _normalized(u) not in fetched]
@@ -99,7 +99,7 @@ def _normalized(url: str) -> str | None:
         return None
 
 
-async def _fetched_recently(session: AsyncSession, images: list[str]) -> set[str]:
+async def fetched_recently(session: AsyncSession, images: list[str]) -> set[str]:
     """Image URLs with an answered image fetch in the raw layer within REFETCH."""
     wanted = list({n for u in images if (n := _normalized(u))})
     if not wanted:
