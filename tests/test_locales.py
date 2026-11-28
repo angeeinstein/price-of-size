@@ -151,3 +151,29 @@ def test_load_limits_are_not_the_weight(pairs):
 def test_german_compound_diameters_still_count():
     (m,) = spectext.measurements([("Außendurchmesser", "80 cm"), ("Höhe", "40 cm")], "de")
     assert (m.a_m, m.b_m) == pytest.approx((0.8, 0.4))
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "value"),
+    [
+        ("½ kg", "mass", 0.5),
+        ("1½ inches", "length", 1.5 * 0.0254),
+        ("1 1/2 inch", "length", 1.5 * 0.0254),
+        ('1-3/4"', "length", 1.75 * 0.0254),
+        ("3/4 l", "volume", 0.75e-3),
+        ("１¼ｉｎ", "length", 1.25 * 0.0254),
+    ],
+)
+def test_fractions_are_values_not_denominators(text, kind, value):
+    q = units.parse_quantity(text, kind, "en")
+    assert q is not None and q.value == pytest.approx(value)
+
+
+def test_fraction_like_pairs_are_not_fractions():
+    assert units.parse_quantity("5/4 in", "length") is None  # improper: not a measurement
+    assert units.parse_quantity("Ø 20/30 cm", "length", "de").value == pytest.approx(0.3)
+
+
+def test_fractional_dimensions():
+    d = units.parse_dimensions("1 1/2 x 3 1/2 x 8 in", "en")
+    assert d.values == pytest.approx((8 * 0.0254, 3.5 * 0.0254, 1.5 * 0.0254))

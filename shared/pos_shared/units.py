@@ -44,12 +44,25 @@ def decimal_comma(locale: str | None) -> bool:
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٬", "01234567890123456789.,")
 
 
+# Vulgar fractions as " n/d": NFKC alone makes "1½" into "11⁄2" (eleven halves)
+_VULGAR = {
+    c: f" {n}/{d}"
+    for c, n, d in (
+        ("½", 1, 2), ("⅓", 1, 3), ("⅔", 2, 3), ("¼", 1, 4), ("¾", 3, 4),
+        ("⅛", 1, 8), ("⅜", 3, 8), ("⅝", 5, 8), ("⅞", 7, 8),
+    )
+}  # fmt: skip
+_VULGAR_RE = re.compile("[" + "".join(_VULGAR) + "]")
+
+
 def normalize(text: str) -> str:
     """Full-width forms to ASCII (NFKC: "１２０ｃｍ" -> "120cm"), non-Latin digits to
-    ASCII digits, right-to-left marks removed."""
+    ASCII digits, vulgar fractions to "n/d" ("1½" -> "1 1/2"), right-to-left marks
+    removed."""
     # NFKC would turn the inch mark ″ into two primes (= feet), and Hebrew ״ is a quote
     text = text.replace("″", '"').replace("״", '"').replace("׳", "'")
-    text = unicodedata.normalize("NFKC", text).translate(_DIGITS)
+    text = _VULGAR_RE.sub(lambda m: _VULGAR[m.group(0)], text)
+    text = unicodedata.normalize("NFKC", text).translate(_DIGITS).replace("⁄", "/")
     return re.sub("[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]", "", text)
 
 
@@ -214,6 +227,20 @@ UNIT_CODES = {
 # "1 299,50", "1'299.50". A space only groups exactly three digits, so lists such
 # as "20, 25, 30 cm" stay separate numbers.
 _NUM = r"\d{1,3}(?:[ \u00a0\u202f\u2009'’]\d{3})+(?:[.,]\d+)?(?![\d.,])|\d[\d.,]*\d|\d"
+# Quantities may also be fractions: "1/2 in", "1 1/2 inch", "1-3/4\"", "½ kg". Only
+# the usual fraction denominators, numerator below it: "20/30 cm" (two sizes) and
+# dates are not fractions. Prices never are (parse_number).
+_FRAC = r"(?<![\d/.,])(?:(\d+)[ \u00a0-]+)?([1-9]\d?)/(2|3|4|8|16|32|64)(?![\d/])"
+_QNUM = rf"{_FRAC}|{_NUM}"
+_QNUM_GROUPS = 3  # capture groups inside _QNUM (all in _FRAC)
+
+
+def _quantity_number(raw: str, locale: str | None) -> float | None:
+    m = re.fullmatch(_FRAC, raw.strip())
+    if m is None:
+        return parse_number(raw, locale)
+    whole, num, den = int(m.group(1) or 0), int(m.group(2)), int(m.group(3))
+    return whole + num / den if num < den else None
 
 
 def parse_number(text: str, locale: str | None = None) -> float | None:
@@ -264,14 +291,14 @@ def _unit_pattern(kind: str) -> str:
 
 def parse_quantity(text: str, kind: str, locale: str | None = None) -> Quantity | None:
     """First '<number> <unit>' of the given kind, e.g. '12,5 kg' -> 12.5 kg."""
-    pattern = rf"({_NUM})\s*({_unit_pattern(kind)})(?![^\W\d_])"
+    pattern = rf"({_QNUM})\s*({_unit_pattern(kind)})(?![^\W\d_])"
     m = re.search(pattern, normalize(text), re.I)
     if not m:
         return None
-    value = parse_number(m.group(1), locale)
+    value = _quantity_number(m.group(1), locale)
     if value is None:
         return None
-    unit = m.group(2).lower()
+    unit = m.group(2 + _QNUM_GROUPS).lower()
     return Quantity(kind, value * _unit_table(kind)[unit], m.group(0), unit)
 
 
@@ -298,13 +325,14 @@ _LABELS = re.compile(rf"\(?\s*\b{_L}\s*[x×*X/]\s*{_L}(?:\s*[x×*X/]\s*{_L})?\b\
 def parse_dimensions(text: str, locale: str | None = None) -> Dimensions | None:
     """'120 x 80 x 45 cm', '120×80×45cm', '1,2 m x 80 cm', 'B×H×T: 120×80×45 cm'."""
     units = _unit_pattern("length")
-    num_unit = rf"({_NUM})\s*({units})?"
+    num_unit = rf"({_QNUM})\s*({units})?"
     text = normalize(text)
     m = re.search(rf"{num_unit}{_SEP}{num_unit}(?:{_SEP}{num_unit})?(?![^\W\d_])", text, re.I)
     if not m:
         return None
-    nums = [m.group(1), m.group(3), m.group(5)]
-    unit_groups = [m.group(2), m.group(4), m.group(6)]
+    step = 2 + _QNUM_GROUPS  # number, its fraction parts, unit
+    nums = [m.group(1 + i * step) for i in range(3)]
+    unit_groups = [m.group(2 + _QNUM_GROUPS + i * step) for i in range(3)]
     trailing = next((u for u in reversed(unit_groups) if u), None)
     if trailing is None:
         return None  # dimensions without any unit are too risky to guess
@@ -312,7 +340,7 @@ def parse_dimensions(text: str, locale: str | None = None) -> Dimensions | None:
     for n, u in zip(nums, unit_groups, strict=True):
         if n is None:
             continue
-        v = parse_number(n, locale)
+        v = _quantity_number(n, locale)
         if v is None:
             return None
         values.append(v * LENGTH_M[(u or trailing).lower()])
