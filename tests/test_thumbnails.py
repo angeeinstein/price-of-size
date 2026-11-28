@@ -34,6 +34,19 @@ def test_transparency_survives_and_small_images_are_not_enlarged():
     assert im.getpixel((5, 5))[3] == 0
 
 
+@pytest.mark.parametrize("mode", ["RGB", "L"])
+def test_a_colour_key_transparency_survives(mode):
+    """A PNG with a tRNS colour key and no alpha channel: still transparent."""
+    im = Image.new(mode, (40, 20), 0 if mode == "L" else (0, 0, 0))
+    im.putpixel((30, 10), 255 if mode == "L" else (255, 0, 0))
+    buf = io.BytesIO()
+    im.save(buf, "PNG", transparency=0 if mode == "L" else (0, 0, 0))
+    out, _ = thumbnails.make(buf.getvalue(), 256)
+    thumb = Image.open(io.BytesIO(out))
+    assert thumb.mode == "RGBA" and thumb.getpixel((2, 2))[3] == 0
+    assert thumb.getpixel((30, 10))[3] == 255
+
+
 @pytest.mark.parametrize("data", [b"", b"<html>404</html>", b"\x89PNG\r\n\x1a\n broken", b"<svg/>"])
 def test_what_is_not_an_image_is_reported(data):
     with pytest.raises(thumbnails.NotAnImage):

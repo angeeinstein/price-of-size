@@ -34,9 +34,8 @@ def make(data: bytes, px: int) -> tuple[bytes, dict[str, Any]]:
                 raise NotAnImage(f"too many pixels ({width}x{height})")
             im.draft("RGB", (px * 2, px * 2))  # JPEG: decode at a reduced scale, faster
             frame = ImageOps.exif_transpose(im)  # first frame of an animation
-            alpha = frame.mode in ("RGBA", "LA", "PA") or (
-                frame.mode == "P" and "transparency" in frame.info
-            )
+            # an alpha channel, or a tRNS colour key (palette, RGB and greyscale PNGs)
+            alpha = frame.mode in ("RGBA", "LA", "PA") or "transparency" in frame.info
             frame = frame.convert("RGBA" if alpha else "RGB")
             frame.thumbnail((px, px), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
