@@ -135,3 +135,14 @@ def test_deeply_nested_json_ld_costs_the_image_not_the_page():
     page += "<meta property='og:image' content='/media/p/1.jpg'></head></html>"
     out = snippets.capture(page, "https://shop.example/p/1")
     assert out["main_image"] == "https://shop.example/media/p/1.jpg"
+
+
+def test_relative_images_resolve_against_the_document_base():
+    page = (
+        "<html><head><base href='https://cdn.example/images/'>"
+        "<script type='application/ld+json'>"
+        + json.dumps({"@type": "Product", "image": "photo.jpg"})
+        + "</script></head></html>"
+    )
+    out = snippets.capture(page, "https://shop.example/p/1")
+    assert out["main_image"] == "https://cdn.example/images/photo.jpg"

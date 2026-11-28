@@ -148,7 +148,7 @@ def capture(page: bytes | str, url: str | None = None) -> dict[str, Any]:
         if len(images) >= 40:
             break
     out["image_urls"] = images
-    out["main_image"] = main_image(out, url)
+    out["main_image"] = main_image(out, _document_base(doc, url))
 
     out["has_structured_data"] = _has_product(out)
     out["chars"] = MAX_TOTAL_CHARS - budget.left
@@ -204,6 +204,16 @@ def _product_photo(src: str | None) -> bool:
     words = set(re.split(r"[^a-z0-9]+", path))
     words |= {"noimage" for w in ("no-image", "no_image") if w in path}
     return not words & NOT_PRODUCT_WORDS
+
+
+def _document_base(doc, url: str | None) -> str | None:
+    """Where relative URLs resolve: the first <base href>, else the page URL."""
+    for href in doc.xpath("//base/@href")[:1]:
+        try:
+            return urljoin(url or "", href.strip())
+        except ValueError:
+            break
+    return url
 
 
 MAX_IMAGE_URL = 8000  # below the raw layer's 8192 for a fetch URL
