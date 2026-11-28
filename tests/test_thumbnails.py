@@ -127,3 +127,11 @@ def test_a_long_signed_image_url_is_kept_whole():
         _page({"@type": "Product", "image": too_long}), "https://shop.example/p/1"
     )
     assert out["main_image"] is None
+
+
+def test_deeply_nested_json_ld_costs_the_image_not_the_page():
+    deep = "[" * 100_000 + "]" * 100_000
+    page = f"<html><head><script type='application/ld+json'>{deep}</script>"
+    page += "<meta property='og:image' content='/media/p/1.jpg'></head></html>"
+    out = snippets.capture(page, "https://shop.example/p/1")
+    assert out["main_image"] == "https://shop.example/media/p/1.jpg"

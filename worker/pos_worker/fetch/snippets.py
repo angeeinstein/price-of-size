@@ -220,7 +220,7 @@ def main_image(out: dict[str, Any], url: str | None) -> str | None:
     for text in out.get("json_ld") or []:
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):  # deeply nested JSON: no image, page kept
             continue
         for product in _products(data):
             found = next((u for u in _image_urls(product.get("image")) if _product_photo(u)), None)
