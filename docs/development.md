@@ -211,6 +211,10 @@ In this order, because capture is the part that cannot be repeated later:
 - [ ] Category priors: one LLM pass over the taxonomy
 - [ ] `product_relation`, attribute tables and code lists, claim plausibility rules
 - [ ] Size policies in the Explorer and the export; rebuild IKEA from raw and check
+- [x] Numbers, units and labels beyond German and English (`pos_shared/units.py`,
+      `extract/spectext.py`): decimal comma by locale, full-width and Arabic-Indic
+      digits, unit words in Cyrillic, CJK, Arabic, Hebrew and Thai script, dimension,
+      weight and package labels in about 15 languages
 - [x] Request context with every fetch (`evidence["request"]`: headers sent incl.
       Accept-Language and cookies, egress group and address, worker version)
 - [ ] Coverage view: products per size decade (log10 volume and mass) and top-level

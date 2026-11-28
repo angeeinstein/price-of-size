@@ -6,14 +6,52 @@ UNITS_VERSION. Bump UNITS_VERSION whenever a result can change.
 
 Numbers: "1.299,00" / "1,299.00" / "1 299" / "12,5" / "12.5". With a single
 separator followed by exactly three digits ("1.299", "1,299") the reading
-depends on the locale (de: thousands separator "." / en: ","); callers pass the
-page language as `locale`.
+depends on the locale: languages that write the decimal with a comma (German,
+French, Spanish, Polish, Russian, ...) group thousands with ".", the others
+(English, Japanese, Chinese, Arabic, ...) with ","; callers pass the page language
+as `locale` ("de", "de-CH", "pl-PL"). Full-width digits (１２０ｃｍ) and Arabic-Indic
+digits (١٢٠) are read as ASCII digits; units are recognised in Latin, Cyrillic,
+CJK, Arabic, Hebrew and Thai script.
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
-UNITS_VERSION = "2"
+UNITS_VERSION = "3"  # 3: locales beyond de/en, non-Latin digits and unit words
+
+# Languages that write "12,5" and group thousands with "." (or a space). Swiss
+# German and Liechtenstein write "12.5" and "1'299" (see decimal_comma).
+DECIMAL_COMMA = frozenset({
+    "de", "fr", "es", "it", "pt", "pl", "ru", "uk", "be", "bg", "cs", "sk", "sl", "hr",
+    "sr", "bs", "mk", "ro", "hu", "nl", "da", "sv", "nb", "nn", "no", "fi", "et", "lv",
+    "lt", "is", "tr", "az", "kk", "ka", "el", "id", "vi", "ca", "gl", "eu", "sq",
+})  # fmt: skip
+_DOT_REGIONS = {"de-ch", "de-li", "it-ch", "fr-ch"}  # Swiss conventions: 1'299.50
+
+
+def decimal_comma(locale: str | None) -> bool:
+    """Does the page write decimals with a comma? From its language tag."""
+    tag = (locale or "").strip().lower().replace("_", "-")
+    if not tag:
+        return False
+    if tag[:5] in _DOT_REGIONS:
+        return False
+    return tag.split("-", 1)[0] in DECIMAL_COMMA
+
+
+# Arabic-Indic and Persian digits, Arabic decimal and thousands separators
+_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٬", "01234567890123456789.,")
+
+
+def normalize(text: str) -> str:
+    """Full-width forms to ASCII (NFKC: "１２０ｃｍ" -> "120cm"), non-Latin digits to
+    ASCII digits, right-to-left marks removed."""
+    # NFKC would turn the inch mark ″ into two primes (= feet), and Hebrew ״ is a quote
+    text = text.replace("″", '"').replace("״", '"').replace("׳", "'")
+    text = unicodedata.normalize("NFKC", text).translate(_DIGITS)
+    return re.sub("[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]", "", text)
+
 
 LENGTH_M = {
     "mm": 0.001,
@@ -39,6 +77,36 @@ LENGTH_M = {
     "feet": 0.3048,
     "'": 0.3048,
     "′": 0.3048,
+    # Cyrillic, CJK, Arabic, Hebrew, Thai
+    "мм": 0.001,
+    "см": 0.01,
+    "м": 1.0,
+    "毫米": 0.001,
+    "厘米": 0.01,
+    "公分": 0.01,
+    "公尺": 1.0,
+    "米": 1.0,
+    "ミリ": 0.001,
+    "ミリメートル": 0.001,
+    "センチ": 0.01,
+    "センチメートル": 0.01,
+    "メートル": 1.0,
+    "مم": 0.001,
+    "ملم": 0.001,
+    "سم": 0.01,
+    "سنتيمتر": 0.01,
+    "م": 1.0,
+    "متر": 1.0,
+    'מ"מ': 0.001,
+    'ס"מ': 0.01,
+    "סמ": 0.01,
+    "מטר": 1.0,
+    "มม.": 0.001,
+    "มม": 0.001,
+    "ซม.": 0.01,
+    "ซม": 0.01,
+    "ม.": 1.0,
+    "เมตร": 1.0,
 }
 MASS_KG = {
     "mg": 1e-6,
@@ -63,6 +131,33 @@ MASS_KG = {
     "oz": 0.028349523125,
     "ounce": 0.028349523125,
     "ounces": 0.028349523125,
+    "мг": 1e-6,
+    "г": 0.001,
+    "кг": 1.0,
+    "т": 1000.0,
+    "毫克": 1e-6,
+    "克": 0.001,
+    "公斤": 1.0,
+    "千克": 1.0,
+    "グラム": 0.001,
+    "キロ": 1.0,
+    "キログラム": 1.0,
+    "ملغ": 1e-6,
+    "جم": 0.001,
+    "غ": 0.001,
+    "غرام": 0.001,
+    "جرام": 0.001,
+    "كجم": 1.0,
+    "كغ": 1.0,
+    "كيلو": 1.0,
+    "كيلوغرام": 1.0,
+    "كيلوجرام": 1.0,
+    "גרם": 0.001,
+    'ק"ג': 1.0,
+    "קג": 1.0,
+    "กรัม": 0.001,
+    "กก.": 1.0,
+    "กก": 1.0,
 }
 VOLUME_M3 = {
     "ml": 1e-6,
@@ -82,6 +177,19 @@ VOLUME_M3 = {
     "dm³": 1e-3,
     "gal": 0.003785411784,
     "gallon": 0.003785411784,
+    "мл": 1e-6,
+    "л": 1e-3,
+    "毫升": 1e-6,
+    "升": 1e-3,
+    "ミリリットル": 1e-6,
+    "リットル": 1e-3,
+    "مل": 1e-6,
+    "لتر": 1e-3,
+    'מ"ל': 1e-6,
+    "ליטר": 1e-3,
+    "มล.": 1e-6,
+    "มล": 1e-6,
+    "ลิตร": 1e-3,
 }
 # UN/CEFACT common codes used by schema.org QuantitativeValue.unitCode
 UNIT_CODES = {
@@ -110,7 +218,7 @@ _NUM = r"\d{1,3}(?:[ \u00a0\u202f\u2009'’]\d{3})+(?:[.,]\d+)?(?![\d.,])|\d[\d.
 
 def parse_number(text: str, locale: str | None = None) -> float | None:
     """'1.299,50' -> 1299.5; '1,299.50' -> 1299.5; '12,5' -> 12.5; None if no number."""
-    m = re.search(_NUM, text)
+    m = re.search(_NUM, normalize(text))
     if not m:
         return None
     s = re.sub(r"['’ \u00a0\u202f\u2009]", "", m.group(0))  # spaces, apostrophes
@@ -127,7 +235,7 @@ def parse_number(text: str, locale: str | None = None) -> float | None:
         elif len(tail) == 3 and len(s.split(sep)[0]) <= 3 and s.split(sep)[0] != "0":
             # ("0.250" is a decimal in every locale: no thousands group starts with 0)
             # "1.299" / "1,299": ambiguous; the locale decides which one groups thousands
-            thousands = "." if (locale or "").startswith("de") else ","
+            thousands = "." if decimal_comma(locale) else ","
             s = s.replace(sep, "") if sep == thousands else s.replace(sep, ".")
         else:
             s = s.replace(sep, ".")
@@ -156,8 +264,8 @@ def _unit_pattern(kind: str) -> str:
 
 def parse_quantity(text: str, kind: str, locale: str | None = None) -> Quantity | None:
     """First '<number> <unit>' of the given kind, e.g. '12,5 kg' -> 12.5 kg."""
-    pattern = rf"({_NUM})\s*({_unit_pattern(kind)})(?![a-zäöüß])"
-    m = re.search(pattern, text, re.I)
+    pattern = rf"({_NUM})\s*({_unit_pattern(kind)})(?![^\W\d_])"
+    m = re.search(pattern, normalize(text), re.I)
     if not m:
         return None
     value = parse_number(m.group(1), locale)
@@ -191,7 +299,8 @@ def parse_dimensions(text: str, locale: str | None = None) -> Dimensions | None:
     """'120 x 80 x 45 cm', '120×80×45cm', '1,2 m x 80 cm', 'B×H×T: 120×80×45 cm'."""
     units = _unit_pattern("length")
     num_unit = rf"({_NUM})\s*({units})?"
-    m = re.search(rf"{num_unit}{_SEP}{num_unit}(?:{_SEP}{num_unit})?(?![a-zäöüß])", text, re.I)
+    text = normalize(text)
+    m = re.search(rf"{num_unit}{_SEP}{num_unit}(?:{_SEP}{num_unit})?(?![^\W\d_])", text, re.I)
     if not m:
         return None
     nums = [m.group(1), m.group(3), m.group(5)]
@@ -219,13 +328,23 @@ def parse_dimensions(text: str, locale: str | None = None) -> Dimensions | None:
 # --- what a value describes ------------------------------------------------------------
 
 PACKAGE_WORDS = re.compile(
-    r"verpack|paket|karton|versand|lieferung|package|packag|shipping|carton|parcel|box\b", re.I
+    r"verpack|paket|karton|versand|lieferung|package|packag|shipping|carton|parcel|box\b|"
+    # fr es it pt pl ru; ja zh ar he ko th
+    r"emballage|colis|embalaje|paquete|imballo|imballaggio|confezione|embalagem|"
+    r"opakowani|paczk|упаков|коробк|梱包|パッケージ|包装|箱|تغليف|عبوة|طرد|אריזה|포장|บรรจุ",
+    re.I,
 )
 PRODUCT_WORDS = re.compile(
     r"\bprodukt|\bartikel|aufgebaut|montiert|assembled|\bproduct\b|\bitem\b|\bnetto\b", re.I
 )
-NET_WORDS = re.compile(r"netto|\bnet\b|eigengewicht|leergewicht", re.I)
-GROSS_WORDS = re.compile(r"brutto|gross|gesamtgewicht|versandgewicht|shipping weight", re.I)
+NET_WORDS = re.compile(
+    r"netto|\bnet\b|eigengewicht|leergewicht|\bneto\b|нетто|正味|净重|صافي", re.I
+)
+GROSS_WORDS = re.compile(
+    r"brutto|gross|gesamtgewicht|versandgewicht|shipping weight|\bbruto\b|брутто|総重量|毛重|"
+    r"إجمالي",
+    re.I,
+)
 
 
 # "Gewicht ohne Verpackung", "Maße (unverpackt)", "weight without packaging"
@@ -258,12 +377,30 @@ def net_or_gross(label: str) -> str | None:
 # --- single axes from labelled values ----------------------------------------------------
 
 AXIS_WORDS = {
-    "width": re.compile(r"\bbreite\b|\bwidth\b|\bbreit\b|^b$", re.I),
-    "height": re.compile(r"\bhöhe\b|\bhoehe\b|\bheight\b|\bhoch\b|^h$", re.I),
-    "depth": re.compile(r"\btiefe\b|\bdepth\b|\btief\b|^t$|^d$", re.I),
-    "length": re.compile(r"\blänge\b|\blaenge\b|\blength\b|\blang\b|^l$", re.I),
-    "diameter": re.compile(r"durchmesser|diameter|ø|⌀", re.I),
-    "thickness": re.compile(r"\bstärke\b|\bdicke\b|thickness", re.I),
+    "width": re.compile(
+        r"\bbreite\b|\bwidth\b|\bbreit\b|\blargeur\b|\bancho\b|\banchura\b|\blarghezza\b|\blargura\b|\bszeroko|\bширин|\bbredde\b|\bbredd\b|\bleveys\b|\bšířk|\bbreedte\b|幅|宽|寬|عرض|רוחב|너비|폭|ความกว้าง|^b$",
+        re.I,
+    ),
+    "height": re.compile(
+        r"\bhöhe\b|\bhoehe\b|\bheight\b|\bhoch\b|\bhauteur\b|\baltura\b|\balto\b|\baltezza\b|\bwysoko|\bвысот|\bhöjd\b|\bhøyde\b|\bkorkeus\b|\bvýšk|\bhoogte\b|高さ|高度|高|ارتفاع|גובה|높이|ความสูง|^h$",
+        re.I,
+    ),
+    "depth": re.compile(
+        r"\btiefe\b|\bdepth\b|\btief\b|\bprofondeur\b|\bprofundidad\b|\bfondo\b|\bprofondità\b|\bprofundidade\b|\bgłęboko|\bглубин|\bdjup\b|\bdybde\b|\bsyvyys\b|\bhloubk|\bdiepte\b|奥行|深度|深|عمق|עומק|깊이|ความลึก|^t$|^d$",
+        re.I,
+    ),
+    "length": re.compile(
+        r"\blänge\b|\blaenge\b|\blength\b|\blang\b|\blongueur\b|\blongitud\b|\blargo\b|\blunghezza\b|\bcomprimento\b|\bdługo|\bдлин|\blängd\b|\blengde\b|\bpituus\b|\bdélk|\blengte\b|長さ|长度|長度|长|長|طول|אורך|길이|ความยาว|^l$",
+        re.I,
+    ),
+    "diameter": re.compile(
+        r"\bdurchmesser\b|\bdiameter\b|\bdiamètre\b|\bdiámetro\b|\bdiametro\b|\bdiâmetro\b|\bśrednic|\bдиаметр|ø|⌀|直径|直徑|قطر|קוטר|지름|직경|เส้นผ่า",
+        re.I,
+    ),
+    "thickness": re.compile(
+        r"\bstärke\b|\bdicke\b|\bthickness\b|\bépaisseur\b|\bespesor\b|\bspessore\b|\bespessura\b|\bgrubo|\bтолщин|厚さ|厚度|厚|سمك|עובי|두께|ความหนา",
+        re.I,
+    ),
 }
 
 

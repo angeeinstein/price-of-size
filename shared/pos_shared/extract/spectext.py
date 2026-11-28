@@ -1,7 +1,9 @@
 """Tier 3: spec tables and spec text -> label/value pairs -> size candidates.
 
-Handles German and English labels, decimal comma vs point, mm/cm/m/inch,
-g/kg/lb/oz, net/gross and product/package wording (see pos_shared.units).
+Handles labels in German, English and about 15 more languages (Latin, Cyrillic,
+CJK, Arabic, Hebrew, Thai script), decimal comma vs point by locale, mm/cm/m/inch,
+g/kg/lb/oz and their local spellings, net/gross and product/package wording (see
+pos_shared.units).
 """
 
 import re
@@ -12,9 +14,19 @@ from lxml import html as lxml_html
 from pos_shared import units
 from pos_shared.extract.model import MeasurementCandidate
 
-MASS_LABEL = re.compile(r"gewicht|weight|masse\b|\bmass\b", re.I)
-VOLUME_LABEL = re.compile(r"inhalt|volumen|fassungsverm|füllmenge|capacity|volume\b", re.I)
-DIMENSION_LABEL = re.compile(r"maße|masse\b|abmessung|dimension|größe\b|size\b|format", re.I)
+# German and English first, then fr es it pt pl ru nl sv no fi cs, then ja zh ar he ko th
+MASS_LABEL = re.compile(
+    r"gewicht|weight|\bgewicht\b|\bweight\b|\bmasse\b|\bmass\b|\bpoids\b|\bpeso\b|\bwaga\b|\bvikt\b|\bvekt\b|\bpaino\b|\bhmotnost\b|\bgewicht\b|\bgewichte\b|вес|масса|重さ|重量|وزن|משקל|무게|중량|น้ำหนัก",
+    re.I,
+)
+VOLUME_LABEL = re.compile(
+    r"inhalt|volumen|fassungsverm|füllmenge|capacity|volume\b|contenance|capacidad|capacità|pojemno|объём|объем|容量|容積|سعة|נפח|용량|ความจุ",
+    re.I,
+)
+DIMENSION_LABEL = re.compile(
+    r"maße|masse\b|abmessung|dimension|größe\b|size\b|format|dimensions|medidas|dimensiones|dimensioni|dimensões|wymiar|размер|寸法|サイズ|尺寸|規格|规格|أبعاد|مقاس|מידות|크기|치수|ขนาด",
+    re.I,
+)
 # What a thing can carry, not what it weighs: "Max. Benutzergewicht", "Tragkraft",
 # "Belastbarkeit", "max. weight capacity", "zulässiges Gesamtgewicht", "payload".
 LOAD_LABEL = re.compile(

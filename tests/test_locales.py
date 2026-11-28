@@ -1,0 +1,115 @@
+"""Numbers, units and labels beyond German and English."""
+
+import pytest
+
+from pos_shared import units
+from pos_shared.extract import spectext
+
+
+@pytest.mark.parametrize(
+    ("text", "locale", "expected"),
+    [
+        ("1.299", "de", 1299.0),
+        ("1.299", "pl-PL", 1299.0),  # Polish, Spanish, French ... group with "."
+        ("1.299", "es", 1299.0),
+        ("1.299", "ru", 1299.0),
+        ("1.299", "en-US", 1.299),
+        ("1.299", "ja-JP", 1.299),
+        ("1.299", "de-CH", 1.299),  # Swiss German writes 12.5 and 1'299
+        ("1'299.50", "de-CH", 1299.5),
+        ("1,299", "en", 1299.0),
+        ("1,299", "fr", 1.299),
+        ("12,5", "ja", 12.5),  # unambiguous either way
+        ("１２０", None, 120.0),  # full-width
+        ("١٢٠٫٥", "ar", 120.5),  # Arabic-Indic digits and decimal separator
+        ("۱۲۰", "fa", 120.0),  # Persian digits
+    ],
+)
+def test_numbers_by_locale(text, locale, expected):
+    assert units.parse_number(text, locale) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "value"),
+    [
+        ("120 см", "length", 1.2),
+        ("5 кг", "mass", 5.0),
+        ("80厘米", "length", 0.8),
+        ("2公斤", "mass", 2.0),
+        ("45センチ", "length", 0.45),
+        ("1.5リットル", "volume", 0.0015),
+        ("١٢٠ سم", "length", 1.2),
+        ("3 كجم", "mass", 3.0),
+        ('40 ס"מ', "length", 0.4),
+        ("12 ซม.", "length", 0.12),
+        ("500 กรัม", "mass", 0.5),
+        ("１２０ｃｍ", "length", 1.2),
+        ("10″", "length", 0.254),  # the inch mark survives normalisation
+    ],
+)
+def test_units_in_other_scripts(text, kind, value):
+    q = units.parse_quantity(text, kind)
+    assert q is not None and q.value == pytest.approx(value)
+
+
+def test_a_unit_letter_followed_by_a_word_is_not_a_unit():
+    assert units.parse_quantity("2 مقعد", "length") is None  # "2 seats", not 2 m
+    assert units.parse_quantity("3 мешка", "length") is None
+
+
+def test_dimensions_with_rtl_marks_and_arabic_units():
+    d = units.parse_dimensions("‎81x37x201 سم‏")
+    assert d and (d.a, d.b, d.c) == pytest.approx((2.01, 0.81, 0.37))
+
+
+@pytest.mark.parametrize(
+    ("pairs", "a", "mass"),
+    [
+        ([("幅", "80 cm"), ("奥行き", "40 cm"), ("高さ", "120 cm"), ("重量", "12 kg")], 1.2, 12),
+        (
+            [("العرض", "80 سم"), ("العمق", "40 سم"), ("الارتفاع", "120 سم"), ("الوزن", "12 كجم")],
+            1.2,
+            12,
+        ),
+        (
+            [
+                ("Szerokość", "80 cm"),
+                ("Głębokość", "40 cm"),
+                ("Wysokość", "120 cm"),
+                ("Waga", "12 kg"),
+            ],
+            1.2,
+            12,
+        ),
+        (
+            [("Ширина", "80 см"), ("Глубина", "40 см"), ("Высота", "120 см"), ("Вес", "12 кг")],
+            1.2,
+            12,
+        ),
+        (
+            [
+                ("Largeur", "80 cm"),
+                ("Profondeur", "40 cm"),
+                ("Hauteur", "120 cm"),
+                ("Poids", "12 kg"),
+            ],
+            1.2,
+            12,
+        ),
+        ([("宽", "80厘米"), ("深", "40厘米"), ("高", "120厘米"), ("重量", "12公斤")], 1.2, 12),
+    ],
+)
+def test_spec_labels_in_other_languages(pairs, a, mass):
+    ms = spectext.measurements(pairs, None)
+    assert len(ms) == 1
+    m = ms[0]
+    assert m.a_m == pytest.approx(a) and m.mass_kg == pytest.approx(mass)
+    assert (m.b_m, m.c_m) == pytest.approx((0.8, 0.4))
+
+
+def test_package_and_gross_words_in_other_languages():
+    assert units.basis_of("Opakowanie") == "package"
+    assert units.basis_of("梱包サイズ") == "package"
+    assert units.basis_of("أبعاد العبوة") == "package"
+    assert units.net_or_gross("Вес брутто") == "gross"
+    assert units.net_or_gross("正味重量") == "net"
