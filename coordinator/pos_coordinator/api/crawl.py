@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from pos_coordinator import runtime_settings
 from pos_coordinator.api.deps import CurrentAdmin, CurrentViewer, SensitiveAdmin, Session
@@ -189,6 +189,9 @@ async def domain_events(domain: str, admin: CurrentViewer, session: Session, lim
 # --- sources -----------------------------------------------------------------------
 
 
+STOPPED = ("deferred", "disabled")  # sources whose crawl work ends at once
+
+
 class SourceIn(BaseModel):
     type: str = Field("scraper", pattern="^(dataset|api|scraper|reference)$")
     status: str = Field("active", pattern="^(active|paused|disabled|deferred)$")
@@ -224,9 +227,25 @@ async def put_source(name: str, body: SourceIn, admin: CurrentAdmin, session: Se
         session.add(src)
     else:
         src.type, src.status, src.config = body.type, body.status, body.config
-    session.add(
-        AuditLog(actor=admin.name, action="source.put", target=name, details=body.model_dump())
-    )
+    details = body.model_dump()
+    if body.status in STOPPED:
+        # a deferred (or disabled) shop gets no further requests: its queued fetches end
+        cancelled = await session.execute(
+            update(Job)
+            .where(
+                Job.status == "queued",
+                Job.type.in_(scheduler.FETCH_TYPES),
+                Job.payload["source"].astext == name,
+            )
+            .values(
+                status="cancelled",
+                last_error=f"source {body.status}",
+                finished_at=func.now(),
+                updated_at=func.now(),
+            )
+        )
+        details["cancelled_jobs"] = cancelled.rowcount
+    session.add(AuditLog(actor=admin.name, action="source.put", target=name, details=details))
     await session.commit()
     return _source_view(src)
 

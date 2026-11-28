@@ -218,6 +218,8 @@ async def process_results(
 
 
 async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Source | None) -> None:
+    if source is not None and source.status in ("deferred", "disabled"):
+        return  # a sitemap answered after its shop was deferred: nothing more is queued
     cfg = (source.config if source else None) or {}
     name = source.name if source else job.payload.get("source")
     host = urls.host_of(job.payload["url"]) or ""

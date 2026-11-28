@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pos_coordinator.crawl import scheduler, urls
-from pos_coordinator.models import Job, RawFetch
+from pos_coordinator.models import Job, RawFetch, Source
 from pos_shared.api import JobOutcome, JobResult
 
 log = logging.getLogger(__name__)
@@ -60,6 +60,8 @@ async def process_results(
         by_source.setdefault((job.payload.get("source"), job.priority), []).append(
             out["main_image"]
         )
+    stopped = await _stopped_sources(session, {s for s, _ in by_source if s})
+    by_source = {k: v for k, v in by_source.items() if k[0] not in stopped}
     fetched = await fetched_recently(session, [u for imgs in by_source.values() for u in imgs])
     queued = 0
     for (source, priority), images in by_source.items():
@@ -86,6 +88,18 @@ async def process_results(
             if report.invalid:
                 log.info("thumbnails: %d image URLs not valid, skipped", len(report.invalid))
     return queued
+
+
+async def _stopped_sources(session: AsyncSession, names: set[str]) -> set[str]:
+    """Sources deferred or disabled meanwhile: their pages bring no more images."""
+    if not names:
+        return set()
+    rows = await session.execute(
+        select(Source.name).where(
+            Source.name.in_(names), Source.status.in_(("deferred", "disabled"))
+        )
+    )
+    return set(rows.scalars())
 
 
 def _same_host(a: str, b: str | None) -> bool:
