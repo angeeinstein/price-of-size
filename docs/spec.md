@@ -139,12 +139,14 @@ An armrest cover then drops out of dimension plots and stays in mass plots.
 
 **Size policies.** Which measurement row becomes "the size" of a product is decided at analysis time by a named, versioned size policy, never stored as a fact. Every plot and export states the policy it used. The default policy (`size-default-1`):
 
+0. Only rows that describe the priced unit qualify: `scope = priced_unit`, or `per_piece` when the offer is a single piece (`pack_count` 1 or empty). Price and size must describe the same thing; a per-piece row of a six-pack never meets the pack price.
 1. Use the item's in-use measurement (`subject = item`, `state = in_use` or `unknown`, `range_role` exact, nominal or max).
 2. Else, for `fit_relation = encloses` only, the `fits_target` row, marked as imputed.
 3. Else the package (summed over `package_no` for multi-package products), marked as package-based.
-4. Rows with `subject` part, interior, yield or install_space never become the size.
+4. Else, for a multipack of identical pieces, the per-piece mass and volume times `pack_count`, marked as scaled; box dimensions are not scaled (six glasses side by side have no single box).
+5. Rows with `subject` part, interior, yield or install_space never become the size.
 
-Alternative policies (as sold: stowed state or package first; per piece; package only) are switchable in the Explorer. Extreme shape ratios only raise a flag; they never decide what a product is, or the analysis becomes circular.
+Alternative policies (as sold: stowed state or package first; per piece, which pairs per-piece rows with the price divided by `pack_count`; package only) are switchable in the Explorer. Extreme shape ratios only raise a flag; they never decide what a product is, or the analysis becomes circular.
 
 **Detection.** Defaults come per taxonomy category, overridden per product: one LLM pass over the ~5,500 categories gives priors for `fit_relation`, `physicality`, `consumable`, `completeness` and the usual `sale_quantity`. Per product, the shop's own labels ("Rollenlänge", "auf Rolle", "zusammengeklappt", "max. Länge", "passend für", "Paket 2 von 3"), the unit price and the LLM extraction override the prior. Each value records whether it came from the page, the category prior or the LLM.
 
