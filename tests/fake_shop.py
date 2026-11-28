@@ -4,6 +4,7 @@ addresses (127.0.0.1, 127.0.0.2, ... all reach a server bound to 0.0.0.0).
     127.0.0.1  polite shop: robots.txt with Crawl-delay and a disallowed path
     127.0.0.2  rate-limits /limited with 429 + Retry-After
     127.0.0.3  shows a CAPTCHA on /captcha
+    127.0.0.6  product pages with a main image (/img/<n>.png); /img/broken.png is HTML
 """
 
 import json
@@ -14,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROBOTS_A = "User-agent: *\nDisallow: /private\nCrawl-delay: 0.2\n"
 
 
-def product_page(n: int) -> str:
+def product_page(n: int, image: str | None = None) -> str:
     ld = {
         "@context": "https://schema.org",
         "@type": "Product",
@@ -22,6 +23,8 @@ def product_page(n: int) -> str:
         "gtin13": f"40000000000{n:02d}",
         "offers": {"@type": "Offer", "price": f"{10 + n}.99", "priceCurrency": "EUR"},
     }
+    if image:
+        ld["image"] = [{"@type": "ImageObject", "contentUrl": image}]
     return (
         f"<html lang='de'><head><title>Shelf {n}</title>"
         f"<script type='application/ld+json'>{json.dumps(ld)}</script></head>"
@@ -77,13 +80,18 @@ class FakeShop:
                 host = (self.headers.get("Host") or "").split(":")[0]
                 shop.requests.append((time.monotonic(), host, self.path))
                 gz = shop.gz_route(host, self.path)
-                if gz is not None:
+                img = shop.image_route(host, self.path)
+                if img is not None:
+                    status, data, headers = 200, img, {}
+                elif gz is not None:
                     status, data, headers = 200, gz, {"Content-Type": "application/x-gzip"}
                 else:
                     status, body, headers = shop.route(host, self.path)
                     data = body.encode()
                 self.send_response(status)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header(
+                    "Content-Type", "image/png" if img is not None else "text/html; charset=utf-8"
+                )
                 self.send_header("Content-Length", str(len(data)))
                 for k, v in headers.items():
                     self.send_header(k, v)
@@ -146,12 +154,31 @@ class FakeShop:
             if path.startswith("/p/"):
                 return 200, product_page(int(path.rsplit("/", 1)[-1])), {}
             return 200, "<html><body>about us</body></html>", {}
+        if host == "127.0.0.6":  # product pages with images
+            if path == "/robots.txt":
+                return 200, "User-agent: *\nAllow: /\n", {}
+            if path.startswith("/p/"):
+                n = path.rsplit("/", 1)[-1]
+                image = "/img/broken.png" if n == "9" else f"/img/{n}.png"
+                return 200, product_page(int(n), image=image), {}
+            return 200, "<html>not an image</html>", {}
         if host == "127.0.0.5":  # a SPARQL endpoint whose robots.txt disallows it
             if path == "/robots.txt":
                 return 200, "User-agent: *\nDisallow: /sparql\n", {}
             if path.startswith("/sparql?"):
                 return 200, json.dumps(sparql_page(path)), {"Content-Type": SPARQL_JSON}
         return 404, "unknown host", {}
+
+    def image_route(self, host: str, path: str) -> bytes | None:
+        if host != "127.0.0.6" or not path.startswith("/img/") or "broken" in path:
+            return None
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1200, 800), (200, 30, 30)).save(buf, "PNG")
+        return buf.getvalue()
 
     def gz_route(self, host: str, path: str) -> bytes | None:
         if host == "127.0.0.4" and path == "/sitemap-products.xml.gz":

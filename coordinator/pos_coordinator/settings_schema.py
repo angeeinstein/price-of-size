@@ -330,6 +330,24 @@ GROUPS: list[dict[str, Any]] = [
                 unit="GB",
             ),
             _f(
+                "capture_thumbnails",
+                "Keep a thumbnail per product",
+                "After a product page, its main image is fetched once (under the image "
+                "host's own rate limit and robots.txt) and kept as a small colour WebP, "
+                "about 5-12 KB. Image addresses die; the thumbnail stays.",
+                "bool",
+            ),
+            _f(
+                "thumbnail_px",
+                "Thumbnail size",
+                "Long side of the kept thumbnail. Larger images keep more detail and cost "
+                "more storage (256 px is about 8 KB).",
+                "int",
+                min=32,
+                max=1024,
+                unit="px",
+            ),
+            _f(
                 "html_keep_first_pages",
                 "Always archive the first pages",
                 "Full HTML of the first pages of every domain is kept even above the "

@@ -326,3 +326,73 @@ async def test_discovery_through_sitemaps(app, admin, sessionmaker, shop, tmp_pa
             ).scalars()
         )
     assert sources == {"fake-shop"}
+
+
+async def test_a_product_page_brings_its_thumbnail(app, admin, sessionmaker, shop, tmp_path):
+    """The page's main image is fetched as its own job, under robots.txt and the
+    domain's rate, and kept as a small WebP; an image that is not one is recorded."""
+    import io
+
+    from PIL import Image
+
+    await _fast_rates(admin)
+    pages = [shop.url("127.0.0.6", f"/p/{i}") for i in (1, 2, 9)]
+    await admin.post("/api/admin/crawl/urls", json={"urls": pages, "source": "pics"})
+    worker = await make_agent(app, admin, tmp_path / "w", "w")
+
+    async def images_done():
+        async with sessionmaker() as s:
+            return (
+                await s.execute(
+                    select(func.count()).where(
+                        Job.type == "fetch_image", Job.status.in_(("done", "failed"))
+                    )
+                )
+            ).scalar_one() == 3
+
+    await _run_until(worker, images_done)
+    async with sessionmaker() as s:
+        rows = (
+            (
+                await s.execute(
+                    select(RawFetch).where(RawFetch.mode == "image").order_by(RawFetch.url)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        d = await s.get(DomainState, "127.0.0.6")
+    assert [r.url.rsplit("/", 1)[-1] for r in rows] == ["1.png", "2.png", "broken.png"]
+    assert d.pages_fetched == 3  # images are not pages
+    good, broken = rows[0], rows[2]
+    assert broken.blob_sha256 is None and broken.error.startswith("not_an_image")
+    thumb = app.state.rawstore.get("thumbnail", good.blob_sha256)
+    im = Image.open(io.BytesIO(thumb))
+    assert im.format == "WEBP" and max(im.size) == 256 and im.size == (256, 171)
+    assert im.convert("RGB").getpixel((10, 10))[0] > 150  # colour kept
+    assert good.content_sha256 and good.response_bytes > len(thumb)
+
+    # the same image is not fetched again for a while
+    await admin.post(
+        "/api/admin/crawl/urls", json={"urls": [pages[0] + "?again"], "source": "pics"}
+    )
+    async with sessionmaker() as s:
+        n = (await s.execute(select(func.count()).where(Job.type == "fetch_image"))).scalar_one()
+    assert n == 3
+
+
+async def test_thumbnails_can_be_switched_off(app, admin, sessionmaker, shop, tmp_path):
+    await _fast_rates(admin)
+    r = await admin.put("/api/admin/settings/capture_thumbnails", json={"value": False})
+    assert r.status_code == 200
+    await admin.post("/api/admin/crawl/urls", json={"urls": [shop.url("127.0.0.6", "/p/3")]})
+    worker = await make_agent(app, admin, tmp_path / "w", "w")
+    stats = _statuses(sessionmaker, "127.0.0.6")
+
+    async def page_done():
+        return (await stats()).get("done", 0) == 2  # robots.txt + the page
+
+    await _run_until(worker, page_done)
+    async with sessionmaker() as s:
+        n = (await s.execute(select(func.count()).where(Job.type == "fetch_image"))).scalar_one()
+    assert n == 0
