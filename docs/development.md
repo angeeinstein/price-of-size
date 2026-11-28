@@ -211,3 +211,11 @@ In this order, because capture is the part that cannot be repeated later:
 - [ ] Category priors: one LLM pass over the taxonomy
 - [ ] `product_relation`, attribute tables and code lists, claim plausibility rules
 - [ ] Size policies in the Explorer and the export; rebuild IKEA from raw and check
+- [x] Request context with every fetch (`evidence["request"]`: headers sent incl.
+      Accept-Language and cookies, egress group and address, worker version)
+- [ ] Coverage view: products per size decade (log10 volume and mass) and top-level
+      category, to see sparse ends and choose the next sources
+- [ ] Sources for the extremes: electronics distributors' APIs (Mouser, DigiKey, LCSC)
+      for the small end; used-market listings (aircraft, boats, trucks, machinery) for
+      the large end, kept as used
+- [ ] Deferred shops: browser fetching, nodes in other countries, category discovery

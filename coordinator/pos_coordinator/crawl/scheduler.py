@@ -513,6 +513,12 @@ async def _lease_domain(
             # how long the worker holds back its other jobs for the domain after a
             # challenge page: the coordinator's own first pause (block_suspect_pause_s)
             "refusal_pause_s": cfg.block_policy(ds.overrides).suspect_pause_s,
+            # where the request leaves from, recorded with the page (prices can depend
+            # on the visitor's country)
+            "egress": {
+                "group": group,
+                "ip": str(node.egress_ip) if node.egress_ip is not None else None,
+            },
         }
         if ds.unblocked_at is not None:
             # a refusal pause the worker took before this unblock no longer holds

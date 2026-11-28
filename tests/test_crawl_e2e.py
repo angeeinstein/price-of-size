@@ -177,6 +177,14 @@ async def test_polite_crawl_with_robots_and_evidence(app, admin, sessionmaker, s
         zstandard.ZstdDecompressor().decompress(store.get("snippets", fetches[0].blob_sha256))
     )
     assert evidence["status"] == 200 and evidence["verdict"]["kind"] == "ok"
+    # how it was asked for, kept with the page
+    req = evidence["request"]
+    assert req["headers"]["user-agent"].startswith("Mozilla/5.0 (compatible; PriceOfSizeBot/")
+    assert req["headers"]["accept-language"].startswith("de-AT")
+    assert req["egress"]["group"] and req["egress"]["ip"]
+    from pos_shared.version import __version__
+
+    assert req["worker_version"] == __version__
     ld = json.loads(evidence["snippets"]["json_ld"][0])
     assert ld["@type"] == "Product" and ld["offers"]["priceCurrency"] == "EUR"
     assert any("Gewicht" in t for t in evidence["snippets"]["tables"])
