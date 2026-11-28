@@ -96,7 +96,44 @@ async def test_worker_spaces_requests_after_the_limiter():
         fetch_handlers.http.fetch = orig
     gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
     assert len(sent) == 3, sent
-    assert all(g >= fetch_handlers.MIN_INTERVAL_S - 0.05 for g in gaps), gaps
+    assert all(g >= 0.3 * 0.95 for g in gaps), gaps  # the coordinator's interval
+
+
+async def test_requests_to_one_domain_overlap_up_to_the_cap(monkeypatch):
+    """A domain allowed 5 requests per second gets them although each takes a second:
+    starts are spaced by the interval, not by the previous request's end. The number
+    open at once is capped."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    monkeypatch.setattr(fetch_handlers, "MAX_IN_FLIGHT_PER_DOMAIN", 3)
+    monkeypatch.setattr(fetch_handlers, "_GATE", fetch_handlers._DomainGate())
+    fetch_handlers.set_concurrency(16)
+    open_now, most, starts = 0, 0, []
+
+    async def slow_fetch(client, url, max_bytes=0):
+        nonlocal open_now, most
+        starts.append(asyncio.get_running_loop().time())
+        open_now += 1
+        most = max(most, open_now)
+        await asyncio.sleep(0.5)
+        open_now -= 1
+        return fetch_handlers.http.Response(url=url, status=200)
+
+    class Job:
+        def __init__(self, i):
+            self.payload = {"url": f"https://overlap.example/{i}", "delay_s": 0, "interval_s": 0.05}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", slow_fetch)
+    t0 = asyncio.get_running_loop().time()
+    await asyncio.gather(
+        *(fetch_handlers._gated_fetch(Job(i), Job(i).payload["url"], 10) for i in range(6))
+    )
+    took = asyncio.get_running_loop().time() - t0
+    gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
+    assert most == 3  # overlapping, but never more than the cap
+    assert all(g >= 0.05 * 0.7 for g in gaps), gaps  # (the first start includes making the client)
+    assert took < 1.4, took  # two waves of 0.5 s, not six requests one after another
 
 
 # --- with the database -------------------------------------------------------------

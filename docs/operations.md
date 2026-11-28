@@ -253,6 +253,11 @@ URLs are normalised (tracking parameters dropped) and queued once. Per domain:
   by 10 % up to `max_rate_rps`; 429/503/timeouts/rising latency halve it and
   pause the domain (Retry-After honoured, cooldown doubling up to 6 h).
 * New domains get one request at a time until 10 pages answered (slow start).
+* On a worker, request starts to one domain are spaced by the interval the
+  coordinator hands out (so `max_rate_rps` is what a domain gets), and requests may
+  overlap, at most 8 open per domain: a 1 MB page takes about a second, so 5
+  requests per second need several open at once. A node's HTTP slots (8 per core)
+  cap its requests across all domains.
 * A challenge page (CAPTCHA, bot wall) pauses a domain (`block_suspected`); more
   of them in a row, or a run of 403s, block it. CAPTCHA widgets on ordinary pages
   (a newsletter form) do not count. The HTTP fetch runs no JavaScript, so it does

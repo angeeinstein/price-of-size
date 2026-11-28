@@ -121,27 +121,44 @@ def _decode(body: bytes, content_type: str | None) -> str:
 
 
 class _DomainGate:
-    """One request at a time per domain on this worker, spaced by its interval.
+    """Per domain on this worker: request starts spaced by the coordinator's interval,
+    and at most MAX_IN_FLIGHT_PER_DOMAIN requests open at once.
 
     Slots come from the coordinator, but a job may get its turn only after the
-    concurrency limiter let it through: without this gate, every overdue job for
-    one domain would go out at once when the limiter frees up.
+    concurrency limiter let it through: without the spacing, every overdue job for
+    one domain would go out at once when the limiter frees up. Requests may overlap
+    (a 1 MB page takes about a second), so a domain allowed 5 requests per second
+    gets them; a server that slows down is slowed further by the coordinator
+    (rising latency halves the rate) and by the in-flight cap.
     """
 
     def __init__(self) -> None:
         self._locks: dict[str, asyncio.Lock] = {}
+        self._open: dict[str, asyncio.Semaphore] = {}
         self._last: dict[str, float] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
 
-    def lock(self, domain: str) -> asyncio.Lock:
+    def _same_loop(self) -> None:
         loop = asyncio.get_running_loop()
         if self._loop is not loop:  # locks are loop-bound (tests run several loops)
-            self._locks, self._last, self._loop = {}, {}, loop
+            self._locks, self._open, self._last, self._loop = {}, {}, {}, loop
         if len(self._locks) > 5000:  # forget idle domains
             for d in [d for d, lk in self._locks.items() if not lk.locked()]:
-                self._locks.pop(d, None)
-                self._last.pop(d, None)
+                if not self._open[d].locked():
+                    self._locks.pop(d, None)
+                    self._open.pop(d, None)
+                    self._last.pop(d, None)
+
+    def lock(self, domain: str) -> asyncio.Lock:
+        """Held while waiting for the next start time, not during the request."""
+        self._same_loop()
+        self._open.setdefault(domain, asyncio.Semaphore(MAX_IN_FLIGHT_PER_DOMAIN))
         return self._locks.setdefault(domain, asyncio.Lock())
+
+    def in_flight(self, domain: str) -> asyncio.Semaphore:
+        self._same_loop()
+        self._locks.setdefault(domain, asyncio.Lock())
+        return self._open.setdefault(domain, asyncio.Semaphore(MAX_IN_FLIGHT_PER_DOMAIN))
 
     async def wait(self, domain: str, interval_s: float) -> None:
         loop = asyncio.get_running_loop()
@@ -154,7 +171,10 @@ class _DomainGate:
 
 
 _GATE = _DomainGate()
-MIN_INTERVAL_S = 1.0
+# The coordinator's interval is the rate (`max_rate_rps` and the adaptive control);
+# this floor only guards against a missing or broken one (20 requests per second).
+MIN_INTERVAL_S = 0.05
+MAX_IN_FLIGHT_PER_DOMAIN = 8
 
 
 async def _gated_fetch(job: api.LeasedJob, url: str, max_bytes: int, **fetch_kw):
@@ -165,13 +185,14 @@ async def _gated_fetch(job: api.LeasedJob, url: str, max_bytes: int, **fetch_kw)
         await asyncio.sleep(min(delay, MAX_DELAY_S))
     interval = max(float(job.payload.get("interval_s") or 0), MIN_INTERVAL_S)
     breaker.release_if_unblocked(domain, job.payload)
-    async with _GATE.lock(domain):
+    async with _GATE.in_flight(domain):
         if breaker.paused(domain):
             return None
         async with _LIMIT:
-            if breaker.paused(domain):  # tripped while we waited for a slot
-                return None
-            await _GATE.wait(domain, interval)
+            async with _GATE.lock(domain):
+                if breaker.paused(domain):  # tripped while we waited for a slot
+                    return None
+                await _GATE.wait(domain, interval)
             client = client_for(str(job.payload.get("user_agent") or DEFAULT_UA))
             fetched_at = datetime.now(UTC)
             res = await http.fetch(client, url, max_bytes=max_bytes, **fetch_kw)
