@@ -210,8 +210,8 @@ async def put_source(name: str, body: SourceIn, admin: CurrentAdmin, session: Se
     if not name or len(name) > 100:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad source name")
     try:
-        if body.type == "api":  # the deferral note is not part of the adapter's config
-            apisources.validate_config({k: v for k, v in body.config.items() if k != "deferred"})
+        if body.type == "api":
+            apisources.validate_config(body.config)
         else:
             discovery.validate_config(body.config)
         if body.status == "deferred":

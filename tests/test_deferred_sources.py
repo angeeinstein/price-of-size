@@ -37,6 +37,8 @@ async def test_a_deferred_source_is_kept_and_never_discovered(admin, sessionmake
         ({"deferred": {"reason": "geo_block", "retry_with": "vpn"}}, "retry_with"),
         ({"deferred": {"reason": "geo_block", "checked_on": "yesterday"}}, "checked_on"),
         ({"deferred": {"reason": "geo_block", "when": "now"}}, "unknown deferred keys"),
+        ({"deferred": {"reason": ["bot_block"]}}, "reason must be one of"),
+        ({"deferred": {"reason": "geo_block", "retry_with": {"x": 1}}}, "retry_with"),
     ],
 )
 async def test_a_deferral_needs_a_known_reason(admin, config, message):
@@ -53,6 +55,13 @@ async def test_an_api_source_can_be_deferred_too(admin):
     r = await admin.put(
         "/api/admin/sources/wd", json={"type": "api", "status": "deferred", "config": cfg}
     )
+    assert r.status_code == 200, r.text
+    # reactivated with its deferral record kept: discovery works
+    r = await admin.put(
+        "/api/admin/sources/wd", json={"type": "api", "status": "active", "config": cfg}
+    )
+    assert r.status_code == 200, r.text
+    r = await admin.post("/api/admin/sources/wd/discover")
     assert r.status_code == 200, r.text
 
 

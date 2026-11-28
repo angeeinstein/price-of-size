@@ -49,9 +49,10 @@ def validate(config: dict[str, Any]) -> dict[str, Any]:
     unknown = set(d) - {"reason", "note", "retry_with", "checked_on"}
     if unknown:
         raise DeferralError(f"unknown deferred keys: {', '.join(sorted(unknown))}")
-    if d.get("reason") not in REASONS:
+    if not isinstance(d.get("reason"), str) or d["reason"] not in REASONS:
         raise DeferralError(f"deferred.reason must be one of: {', '.join(sorted(REASONS))}")
-    if d.get("retry_with") is not None and d["retry_with"] not in RETRY_WITH:
+    retry = d.get("retry_with")
+    if retry is not None and (not isinstance(retry, str) or retry not in RETRY_WITH):
         raise DeferralError(f"deferred.retry_with must be one of: {', '.join(sorted(RETRY_WITH))}")
     note = d.get("note")
     if note is not None and (not isinstance(note, str) or len(note) > 2000):

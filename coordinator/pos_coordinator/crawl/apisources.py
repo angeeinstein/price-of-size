@@ -73,7 +73,9 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     endpoint = config.get("endpoint", wikidata.ENDPOINT)
     if not isinstance(endpoint, str) or not re.match(r"^https?://[^/?#\s]+/[^?#\s]*$", endpoint):
         raise SourceConfigError("endpoint must be an http(s) URL without a query")
-    unknown = set(config) - {"adapter", "classes", "page_size", "max_pages", "priority", "endpoint"}
+    # "deferred": the record of a deferral (crawl/deferral.py), kept after reactivation
+    known = {"adapter", "classes", "page_size", "max_pages", "priority", "endpoint", "deferred"}
+    unknown = set(config) - known
     if unknown:
         raise SourceConfigError(f"unknown keys: {sorted(unknown)}")
     return config
