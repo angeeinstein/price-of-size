@@ -155,18 +155,17 @@ def capture(page: bytes | str, url: str | None = None) -> dict[str, Any]:
     return out
 
 
-def _image_url(value: Any) -> str | None:
-    """schema.org `image`: a URL, an ImageObject, or a list of either."""
+def _image_urls(value: Any, depth: int = 0):
+    """schema.org `image`: a URL, an ImageObject, or a list of either, in order."""
+    if depth > 3:
+        return
     if isinstance(value, list):
-        for v in value:
-            if u := _image_url(v):
-                return u
-        return None
-    if isinstance(value, dict):
-        return _image_url(value.get("contentUrl") or value.get("url"))
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return None
+        for v in value[:20]:
+            yield from _image_urls(v, depth + 1)
+    elif isinstance(value, dict):
+        yield from _image_urls(value.get("contentUrl") or value.get("url"), depth + 1)
+    elif isinstance(value, str) and value.strip():
+        yield value.strip()
 
 
 def _products(node: Any, depth: int = 0):
@@ -185,9 +184,35 @@ def _products(node: Any, depth: int = 0):
                 yield from _products(node[key], depth + 1)
 
 
+# Not a product photo, whatever the page says: logos, icons, rating stars, payment and
+# trust badges, placeholders. Whole words of the image URL's path only, so a product
+# slug ("star-wars-lego", "banner-stand") is not mistaken for one.
+NOT_PRODUCT_WORDS = frozenset({
+    "logo", "logos", "favicon", "icon", "icons", "sprite", "sprites", "placeholder",
+    "noimage", "nophoto", "payment", "payments", "paypal", "klarna", "mastercard", "visa",
+    "badge", "badges", "rating", "ratings", "stars",
+})  # fmt: skip
+
+
+def _product_photo(src: str | None) -> bool:
+    if not src or src.startswith("data:"):
+        return False
+    try:
+        path = urlsplit(src).path.lower()
+    except ValueError:
+        return False
+    words = set(re.split(r"[^a-z0-9]+", path))
+    words |= {"noimage" for w in ("no-image", "no_image") if w in path}
+    return not words & NOT_PRODUCT_WORDS
+
+
 def main_image(out: dict[str, Any], url: str | None) -> str | None:
-    """The product's main image: the schema.org Product's first image, else og:image.
-    Absolute, http(s) only; the thumbnail is fetched from it as its own job."""
+    """The product's main image: the schema.org Product's first image, else og:image;
+    never an arbitrary <img> of the page (stars, logos, payment icons). URLs that name
+    a logo, icon, badge or placeholder are skipped. Absolute, http(s) only; the
+    thumbnail is fetched from it as its own job. An og:image that is the shop's logo
+    on every page is fetched once (one image URL, one fetch) and recognisable later as
+    shared by unrelated products."""
     found = None
     for text in out.get("json_ld") or []:
         try:
@@ -195,17 +220,22 @@ def main_image(out: dict[str, Any], url: str | None) -> str | None:
         except ValueError:
             continue
         for product in _products(data):
-            if found := _image_url(product.get("image")):
+            found = next((u for u in _image_urls(product.get("image")) if _product_photo(u)), None)
+            if found:
                 break
         if found:
             break
     if not found:
-        og = (out.get("meta") or {}).get("og:image") or []
-        found = og[0].strip() if og and og[0].strip() else None
+        og = [o.strip() for o in (out.get("meta") or {}).get("og:image") or []]
+        found = next((o for o in og if _product_photo(o)), None)
     if not found:
         return None
-    absolute = urljoin(url or "", found)
-    return absolute[:2000] if urlsplit(absolute).scheme in ("http", "https") else None
+    try:
+        absolute = urljoin(url or "", found)
+        ok = urlsplit(absolute).scheme in ("http", "https")
+    except ValueError:  # "http://[broken/x.jpg": the image is optional, the page is not
+        return None
+    return absolute[:2000] if ok else None
 
 
 # --- embedded application state ------------------------------------------------------

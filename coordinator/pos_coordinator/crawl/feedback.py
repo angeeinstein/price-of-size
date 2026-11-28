@@ -150,8 +150,9 @@ async def _follow_redirect(session: AsyncSession, job: Job, target: str) -> None
     if hops > MAX_REDIRECT_HOPS or not same_site(job.payload.get("url", ""), target):
         return
     extra = {"redirect_hops": hops}
-    if job.payload.get("depth") is not None:
-        extra["depth"] = job.payload["depth"]  # a sitemap keeps its nesting depth
+    for key in ("depth", "px"):  # a sitemap keeps its nesting depth, an image its size
+        if job.payload.get(key) is not None:
+            extra[key] = job.payload[key]
     await scheduler.enqueue_urls(
         session,
         [target],

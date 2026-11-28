@@ -4,7 +4,8 @@ The worker names the page's main image (`main_image`: the schema.org Product's
 first image, else og:image). The image is fetched under its own host's robots.txt
 and rate schedule, like any page, and kept as a small WebP (raw kind `thumbnail`,
 raw fetch mode `image`). Once per image URL: an image shared by variants, or
-seen again on a re-fetch, is not fetched again for a year.
+seen again on a re-fetch, is not fetched again for a year. "Fetched" is read from
+the raw layer (raw_fetch), not from job rows, which are pruned after days.
 
 Settings: `capture_thumbnails` (on/off) and `thumbnail_px` (long side in pixels).
 """
@@ -13,10 +14,11 @@ import logging
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pos_coordinator.crawl import scheduler
-from pos_coordinator.models import Job
+from pos_coordinator.crawl import scheduler, urls
+from pos_coordinator.models import Job, RawFetch
 from pos_shared.api import JobOutcome, JobResult
 
 log = logging.getLogger(__name__)
@@ -51,8 +53,12 @@ async def process_results(
         by_source.setdefault((job.payload.get("source"), job.priority), []).append(
             out["main_image"]
         )
+    fetched = await _fetched_recently(session, [u for imgs in by_source.values() for u in imgs])
     queued = 0
     for (source, priority), images in by_source.items():
+        images = [u for u in images if _normalized(u) not in fetched]
+        if not images:
+            continue
         report = await scheduler.enqueue_urls(
             session,
             images,
@@ -66,3 +72,26 @@ async def process_results(
         if report.invalid:
             log.info("thumbnails: %d image URLs not valid, skipped", len(report.invalid))
     return queued
+
+
+def _normalized(url: str) -> str | None:
+    try:
+        return urls.normalize(url)
+    except urls.BadUrl:
+        return None
+
+
+async def _fetched_recently(session: AsyncSession, images: list[str]) -> set[str]:
+    """Image URLs with an answered image fetch in the raw layer within REFETCH."""
+    wanted = list({n for u in images if (n := _normalized(u))})
+    if not wanted:
+        return set()
+    rows = await session.execute(
+        select(RawFetch.url).where(
+            RawFetch.url.in_(wanted),
+            RawFetch.mode == "image",
+            RawFetch.status.is_not(None),
+            RawFetch.fetched_at > func.now() - REFETCH,
+        )
+    )
+    return set(rows.scalars())

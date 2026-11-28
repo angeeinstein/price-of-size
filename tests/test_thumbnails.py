@@ -80,6 +80,24 @@ def _page(ld=None, og=None):
         ),
         ({"@type": "Product", "image": "data:image/png;base64,AAAA"}, None, None),
         (None, None, None),  # never the first <img> (a logo, a banner)
+        ({"@type": "Product", "image": "http://[broken/x.jpg"}, None, None),
+        (
+            {"@type": "Product", "image": "/static/logo-shop.png"},
+            "/media/p/123.jpg",
+            "https://shop.example/media/p/123.jpg",
+        ),  # a logo as Product image: og instead
+        (None, "https://shop.example/assets/payment/klarna-badge.svg", None),
+        (
+            {"@type": "Product", "image": "/p/star-wars-lego-banner-stand.jpg"},
+            None,
+            "https://shop.example/p/star-wars-lego-banner-stand.jpg",
+        ),  # words in a slug are fine
+        ({"@type": "Product", "image": "/img/no-image.png"}, None, None),
+        (
+            {"@type": "Product", "image": ["/img/placeholder.png", "/img/p/9.jpg"]},
+            None,
+            "https://shop.example/img/p/9.jpg",
+        ),
     ],
 )
 def test_the_main_image_is_the_products(ld, og, expected):

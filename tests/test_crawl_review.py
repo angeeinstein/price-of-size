@@ -553,3 +553,18 @@ async def test_a_source_sample_is_stable_and_keyed(sessionmaker):
     ):
         with pytest.raises(discovery.SourceConfigError):
             discovery.validate_config(bad)
+
+
+async def test_a_redirected_image_keeps_its_thumbnail_size(sessionmaker):
+    async with sessionmaker() as s:
+        job = Job(
+            type="fetch_image",
+            payload={"url": "https://shop.example/img/a.jpg", "source": "x", "px": 512},
+            domain="shop.example",
+            priority=0,
+        )
+        await feedback._follow_redirect(s, job, "https://shop.example/img/b.jpg")
+        payload = (
+            await s.execute(select(Job.payload).where(Job.type == "fetch_image"))
+        ).scalar_one()
+    assert payload["px"] == 512 and payload["url"] == "https://shop.example/img/b.jpg"
