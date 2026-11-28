@@ -191,3 +191,19 @@ pos-coordinator fx-refresh        # ECB reference rates (also fetched daily)
       LLM picks from the 20 nearest categories (`by_llm.py`), LLM mapping proposals
       with a reviewer's note (`proposals.py`); panel: classification status, k-NN
       check, proposal review
+
+### Next: richer capture and the size model (in the spec, not built yet)
+
+In this order, because capture is the part that cannot be repeated later:
+
+- [ ] Wider snippet capture: description text, ratings, "was" and unit prices,
+      quantity tiers, shipping, variant selectors, included articles and accessories
+- [ ] HTML block store: site-wide blocks once per domain, pages byte-exact on read
+- [ ] Thumbnails (one colour image per product, own `raw_object` kind, setting)
+- [ ] Scheduled re-fetch of a sample (price and rating history)
+- [ ] Size model columns (offer, product, measurement; expand-only: `basis` and
+      `net_or_gross` stay until a later release, the new `subject` and `mass_kind`
+      are filled alongside), parsers and the LLM extraction schema
+- [ ] Category priors: one LLM pass over the taxonomy
+- [ ] `product_relation`, attribute tables and code lists, claim plausibility rules
+- [ ] Size policies in the Explorer and the export; rebuild IKEA from raw and check
