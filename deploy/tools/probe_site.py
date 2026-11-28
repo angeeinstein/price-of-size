@@ -61,14 +61,30 @@ def robots_groups(text: str) -> list[tuple[str, list[str]]]:
     return groups
 
 
-def locs(xml: bytes) -> list[str]:
-    """<loc> values with entities resolved (&amp;), any namespace prefix."""
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def parse_sitemap(xml: bytes) -> tuple[bool, list[str]]:
+    """(is it an index?, entry URLs): only the <loc> of each top-level <url> or
+    <sitemap>, so image and video extensions (<image:loc>) are not entries; entities
+    resolved (&amp;), any namespace prefix."""
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:  # broken XML: a best effort
-        found = re.findall(rb"<(?:\w+:)?loc>\s*([^<]+?)\s*</(?:\w+:)?loc>", xml)
-        return [html.unescape(m.decode("utf-8", "replace")).strip() for m in found]
-    return [el.text.strip() for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "loc" and el.text]
+        head = xml[:5000]
+        index = re.search(rb"<(?:\w+:)?sitemapindex\b", head) is not None
+        found = re.findall(rb"<(?:(?!image:|video:|news:)\w+:)?loc>\s*([^<]+?)\s*</", xml)
+        return index, [html.unescape(m.decode("utf-8", "replace")).strip() for m in found]
+    entries = []
+    for entry in root:
+        if _local(entry.tag) not in ("url", "sitemap"):
+            continue
+        for child in entry:
+            if _local(child.tag) == "loc" and child.text and child.text.strip():
+                entries.append(child.text.strip())
+                break
+    return _local(root.tag) == "sitemapindex", entries
 
 
 def page_report(url: str, ua: str) -> None:
@@ -107,8 +123,7 @@ def probe(host: str, ua: str, pages: int) -> None:
     url, depth, leaf = sitemaps[0], 0, []
     while depth < 3:
         code, xml = get(url, ua)
-        found = locs(xml)
-        is_index = b"<sitemapindex" in xml[:5000]
+        is_index, found = parse_sitemap(xml)
         print(f"    {'index' if is_index else 'urlset'} {code}: {len(found)} entries ({url})")
         if not is_index:
             leaf = found
