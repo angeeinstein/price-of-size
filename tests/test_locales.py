@@ -113,3 +113,41 @@ def test_package_and_gross_words_in_other_languages():
     assert units.basis_of("أبعاد العبوة") == "package"
     assert units.net_or_gross("Вес брутто") == "gross"
     assert units.net_or_gross("正味重量") == "net"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Poids sans emballage",
+        "Peso sin embalaje",
+        "Peso sem embalagem",
+        "Waga bez opakowania",
+        "Вес без упаковки",
+        "重量（不含包装）",
+        "梱包なし重量",
+        "الوزن بدون تغليف",
+        "משקל ללא אריזה",
+    ],
+)
+def test_weight_without_packaging_is_the_product(label):
+    assert units.basis_of(label) == "product"
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [("Peso máximo soportado", "150 kg"), ("Peso", "12 kg")],
+        [("Charge maximale", "150 kg"), ("Poids", "12 kg")],
+        [("Nośność", "150 kg"), ("Waga", "12 kg")],
+        [("Максимальная нагрузка", "150 кг"), ("Вес", "12 кг")],
+        [("耐荷重", "150 kg"), ("重量", "12 kg")],
+    ],
+)
+def test_load_limits_are_not_the_weight(pairs):
+    (m,) = spectext.measurements(pairs, None)
+    assert m.mass_kg == pytest.approx(12)
+
+
+def test_german_compound_diameters_still_count():
+    (m,) = spectext.measurements([("Außendurchmesser", "80 cm"), ("Höhe", "40 cm")], "de")
+    assert (m.a_m, m.b_m) == pytest.approx((0.8, 0.4))

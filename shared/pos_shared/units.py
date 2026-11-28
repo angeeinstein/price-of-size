@@ -348,9 +348,14 @@ GROSS_WORDS = re.compile(
 
 
 # "Gewicht ohne Verpackung", "Maße (unverpackt)", "weight without packaging"
+# ... and "Poids sans emballage", "Peso sin embalaje", "Waga bez opakowania", "Вес без
+# упаковки", "不含包装", "梱包なし", "بدون تغليف", "ללא אריזה"
 NOT_PACKAGED = re.compile(
-    r"unverpackt|\b(?:ohne|without|excl\.?|exkl\.?|excluding|not including)\s+"
-    r"(?:\w+\s+)?(?:verpack|packag|karton|carton|box)",
+    r"unverpackt|\b(?:ohne|without|excl\.?|exkl\.?|excluding|not including|sans|hors|sin|sem|"
+    r"senza|bez|без|zonder|utan|uten|ilman)\s+(?:\w+\s+)?"
+    r"(?:verpack|packag|karton|carton|box|emballage|embalaje|embalagem|imballo|imballaggio|"
+    r"confezione|opakowani|упаков|verpakking|förpackning|emballasje|pakkau)|"
+    r"(?:不含|无|無)包装|(?:梱包|包装)なし|بدون\s*(?:تغليف|عبوة)|ללא\s*אריזה",
     re.I,
 )
 
@@ -394,11 +399,11 @@ AXIS_WORDS = {
         re.I,
     ),
     "diameter": re.compile(
-        r"\bdurchmesser\b|\bdiameter\b|\bdiamètre\b|\bdiámetro\b|\bdiametro\b|\bdiâmetro\b|\bśrednic|\bдиаметр|ø|⌀|直径|直徑|قطر|קוטר|지름|직경|เส้นผ่า",
+        r"durchmesser|diameter|\bdiamètre\b|\bdiámetro\b|\bdiametro\b|\bdiâmetro\b|\bśrednic|\bдиаметр|ø|⌀|直径|直徑|قطر|קוטר|지름|직경|เส้นผ่า",
         re.I,
     ),
     "thickness": re.compile(
-        r"\bstärke\b|\bdicke\b|\bthickness\b|\bépaisseur\b|\bespesor\b|\bspessore\b|\bespessura\b|\bgrubo|\bтолщин|厚さ|厚度|厚|سمك|עובי|두께|ความหนา",
+        r"\bstärke\b|\bdicke\b|thickness|\bépaisseur\b|\bespesor\b|\bspessore\b|\bespessura\b|\bgrubo|\bтолщин|厚さ|厚度|厚|سمك|עובי|두께|ความหนา",
         re.I,
     ),
 }

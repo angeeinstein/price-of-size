@@ -30,8 +30,11 @@ DIMENSION_LABEL = re.compile(
 # What a thing can carry, not what it weighs: "Max. Benutzergewicht", "Tragkraft",
 # "Belastbarkeit", "max. weight capacity", "zulässiges Gesamtgewicht", "payload".
 LOAD_LABEL = re.compile(
-    r"benutzer|belastbar|belastung|trag(?:kraft|last|fähig|faehig)|capacity|\bmax|zulässig|"
-    r"zulaessig|payload|\bload\b|nutzlast|zuladung",
+    r"benutzer|belastbar|belastung|trag(?:kraft|last|fähig|faehig)|capacity|\bm[aá]x|zulässig|"
+    r"zulaessig|payload|\bload\b|nutzlast|zuladung|"
+    # fr es it pt pl ru; ja zh ar he ko th: "Peso máximo soportado", "Charge maximale"
+    r"\bcharge\b|soporta|carga\b|portata|carico|suporta|nośno|obciąż|нагрузк|грузоподъ|"
+    r"耐荷重|最大荷重|承重|负荷|負荷|حمولة|أقصى|עומס|하중|รับน้ำหนัก",
     re.I,
 )
 # Elements that end a line of text (lxml's text_content() drops the boundary).
