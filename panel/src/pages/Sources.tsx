@@ -44,10 +44,19 @@ function SourceEditor({ source, onDone }: { source?: SourceRow; onDone: () => vo
         </div>
         <div><Label>Status</Label>
           <select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 rounded-md border border-line bg-panel px-2 text-sm">
-            {["active", "paused", "disabled"].map((s) => <option key={s}>{s}</option>)}
+            {["active", "paused", "disabled", "deferred"].map((s) => <option key={s}>{s}</option>)}
           </select>
         </div>
       </div>
+      {status === "deferred" && (
+        <p className="text-xs text-muted">
+          Deferred: left out for now and never crawled, but kept so the analysis knows which shops are
+          missing and why. Add to the config, e.g. <code>"deferred": {"{"}"reason": "bot_block", "note":
+          "403 on robots.txt", "retry_with": "permission", "checked_on": "2026-11-28"{"}"}</code>. Reasons:
+          bot_block, geo_block, needs_browser, no_sitemap, site_down, no_structured_data, other.
+          Retry with: browser, egress_country, category_discovery, permission, dataset, later.
+        </p>
+      )}
       <div><Label>Config (JSON)</Label>
         <textarea className="h-48 w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent"
           value={config} onChange={(e) => setConfig(e.target.value)} aria-label="Source config" /></div>
@@ -58,6 +67,19 @@ function SourceEditor({ source, onDone }: { source?: SourceRow; onDone: () => vo
       </div>
     </CardBody>
   );
+}
+
+type Deferral = { reason?: string; note?: string; retry_with?: string; checked_on?: string };
+
+function DeferralLine({ config }: { config: Record<string, unknown> }) {
+  const d = (config.deferred ?? {}) as Deferral;
+  const parts = [
+    d.reason?.replace(/_/g, " "),
+    d.note,
+    d.retry_with && `retry with: ${d.retry_with.replace(/_/g, " ")}`,
+    d.checked_on && `checked ${d.checked_on}`,
+  ].filter(Boolean);
+  return <div className="mt-1 text-sm text-warn">{parts.join(" · ")}</div>;
 }
 
 export function SourcesPage() {
@@ -88,7 +110,8 @@ export function SourcesPage() {
               <div className="flex items-start justify-between gap-4 px-5 py-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-medium">{s.name}
-                    <Badge tone={s.status === "active" ? "ok" : "muted"}>{s.status}</Badge></div>
+                    <Badge tone={s.status === "active" ? "ok" : s.status === "deferred" ? "warn" : "muted"}>{s.status}</Badge></div>
+                  {s.status === "deferred" && <DeferralLine config={s.config} />}
                   <pre className="mt-2 max-h-32 overflow-auto text-xs text-muted">{JSON.stringify(s.config, null, 2)}</pre>
                   {msg[s.name] && <div className="mt-1 text-sm text-muted">{msg[s.name]}</div>}
                 </div>

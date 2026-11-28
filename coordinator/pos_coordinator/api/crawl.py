@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from pos_coordinator import runtime_settings
 from pos_coordinator.api.deps import CurrentAdmin, CurrentViewer, SensitiveAdmin, Session
-from pos_coordinator.crawl import apisources, discovery, scheduler
+from pos_coordinator.crawl import apisources, deferral, discovery, scheduler
 from pos_coordinator.models import (
     AuditLog,
     DomainEgressState,
@@ -191,7 +191,7 @@ async def domain_events(domain: str, admin: CurrentViewer, session: Session, lim
 
 class SourceIn(BaseModel):
     type: str = Field("scraper", pattern="^(dataset|api|scraper|reference)$")
-    status: str = Field("active", pattern="^(active|paused|disabled)$")
+    status: str = Field("active", pattern="^(active|paused|disabled|deferred)$")
     config: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -210,11 +210,13 @@ async def put_source(name: str, body: SourceIn, admin: CurrentAdmin, session: Se
     if not name or len(name) > 100:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad source name")
     try:
-        if body.type == "api":
-            apisources.validate_config(body.config)
+        if body.type == "api":  # the deferral note is not part of the adapter's config
+            apisources.validate_config({k: v for k, v in body.config.items() if k != "deferred"})
         else:
             discovery.validate_config(body.config)
-    except discovery.SourceConfigError as e:
+        if body.status == "deferred":
+            deferral.validate(body.config)
+    except (discovery.SourceConfigError, deferral.DeferralError) as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
     src = (await session.execute(select(Source).where(Source.name == name))).scalar_one_or_none()
     if src is None:

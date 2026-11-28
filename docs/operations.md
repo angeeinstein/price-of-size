@@ -300,6 +300,25 @@ as pages (other hosts than the sitemap's only with `allow_domains`).
 `sitemap_url_pattern` limits which child sitemaps of an index are followed: IKEA's
 index lists about 1,500 sitemaps for every country and catalogue, each up to 50 MB;
 `prod-de-AT_\d+\.xml$` keeps the six with Austrian products (about 30,000 pages).
+`sample_share` (with `sample_key_pattern`) keeps a fixed part of a source's pages.
+
+Before adding a shop, `deploy/tools/probe_site.py <host>…` shows its robots.txt,
+sitemaps and whether product pages carry structured data over plain HTTP.
+
+A shop that cannot be crawled for now is added with status **deferred** and the
+reason in its config, so the analysis knows which shops are missing and why, and a
+later stage can retry it with the method named:
+
+```json
+{"domains": ["www.rei.com"],
+ "deferred": {"reason": "bot_block", "note": "403 on robots.txt; fine in a browser",
+              "retry_with": "permission", "checked_on": "2026-11-28"}}
+```
+
+Reasons: `bot_block`, `geo_block`, `needs_browser`, `no_sitemap`, `site_down`,
+`no_structured_data`, `other`. Retry with: `browser`, `egress_country`,
+`category_discovery`, `permission`, `dataset`, `later`. A deferred source is never
+discovered or crawled; we do not work around bot protection.
 
 Pages are read in tiers: JSON-LD, then data shops ship to the browser as JSON
 (Next.js and similar "app state", e.g. IKEA's package dimensions and weight), then

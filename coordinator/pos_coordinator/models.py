@@ -70,7 +70,9 @@ class Source(Base):
     __tablename__ = "source"
     __table_args__ = (
         CheckConstraint("type IN ('dataset','api','scraper','reference')", name="source_type"),
-        CheckConstraint("status IN ('active','paused','disabled')", name="source_status"),
+        CheckConstraint(
+            "status IN ('active','paused','disabled','deferred')", name="source_status"
+        ),
     )
     id: Mapped[uuid.UUID] = pk()
     name: Mapped[str] = mapped_column(Text, unique=True)
