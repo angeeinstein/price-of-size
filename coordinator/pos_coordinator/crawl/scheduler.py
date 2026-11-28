@@ -479,10 +479,14 @@ async def _lease_domain(
         if len(out) >= want:
             break
         url = job.payload.get("url", "")
+        # every address the worker may request: the key and, for images, the literal one
+        asked = [url] + [u for u in [job.payload.get("fetch_url")] if isinstance(u, str)]
         if (
             job.type in PAGE_TYPES
             and cfg.respect_robots_txt
-            and not robots.allowed(ds.robots_status, ds.robots_txt, url, cfg.user_agent)
+            and not all(
+                robots.allowed(ds.robots_status, ds.robots_txt, u, cfg.user_agent) for u in asked
+            )
         ):
             job.status = "failed"
             job.last_error = "robots_disallowed"

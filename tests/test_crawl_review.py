@@ -568,3 +568,24 @@ async def test_a_redirected_image_keeps_its_thumbnail_size(sessionmaker):
             await s.execute(select(Job.payload).where(Job.type == "fetch_image"))
         ).scalar_one()
     assert payload["px"] == 512 and payload["url"] == "https://shop.example/img/b.jpg"
+
+
+async def test_robots_is_checked_against_the_literal_image_address(sessionmaker):
+    """The worker requests an image's literal address (fetch_url); a rule that only
+    that spelling matches must still keep it from being fetched (Codex)."""
+    literal = "https://shop.example/p.jpg?txt=hello%20world"
+    async with sessionmaker() as s:
+        n = await _node(s)
+        cfg = await _cfg(s)
+        await scheduler.enqueue_urls(
+            s, [literal], "t", job_type="fetch_image", extra_payload={"fetch_url": literal}
+        )
+        await _ready(s, "shop.example", "User-agent: *\nDisallow: /p.jpg?txt=hello%20world\n")
+        job = (await s.execute(select(Job).where(Job.type == "fetch_image"))).scalar_one()
+        assert job.payload["url"] != literal  # the key is normalised ("+")
+        assert robots.allowed(
+            "rules", "User-agent: *\nDisallow: /p.jpg?txt=hello%20world\n", job.payload["url"]
+        )  # so the key alone would pass
+        assert await scheduler.lease_fetch(s, n, ["fetch_image"], 5, cfg) == []
+        await s.refresh(job)
+        assert (job.status, job.last_error) == ("failed", "robots_disallowed")
