@@ -40,6 +40,7 @@ from pos_coordinator.models import (
     RawFetch,
 )
 from pos_coordinator.rawstore import RawStore
+from pos_shared import units
 from pos_shared.extract import EXTRACT_VERSION
 from pos_shared.extract.model import Extraction, MeasurementCandidate
 from pos_shared.extract.pipeline import api_records, extract_evidence
@@ -272,7 +273,7 @@ async def derive_evidence(
     if f.mode in ("http", "browser"):
         from pos_coordinator.derive import llm_tier, site_parsers
 
-        lang = ((evidence.get("snippets") or {}).get("lang") or "")[:2].lower() or None
+        lang = units.page_locale((evidence.get("snippets") or {}).get("lang"))
         await site_parsers.merge(session, store, f, ex, lang)  # tier 2: the site's parser
         await llm_tier.merge(session, f, ex, lang)  # tier 4: an answer, or a request for one
     pid = await _write(session, f, ex, fx, report)

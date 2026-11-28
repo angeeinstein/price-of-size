@@ -177,3 +177,18 @@ def test_fraction_like_pairs_are_not_fractions():
 def test_fractional_dimensions():
     d = units.parse_dimensions("1 1/2 x 3 1/2 x 8 in", "en")
     assert d.values == pytest.approx((8 * 0.0254, 3.5 * 0.0254, 1.5 * 0.0254))
+
+
+@pytest.mark.parametrize("label", ["Gesamtmasse", "Nettomasse", "Bruttomasse", "Masse"])
+def test_german_compound_mass_labels(label):
+    found = spectext.measurements([(label, "12 kg")], "de")
+    assert [m.mass_kg for m in found] == [pytest.approx(12)]
+
+
+@pytest.mark.parametrize(("lang", "kg"), [("fr-CH", 1.299), ("fr-FR", 1299), ("de_CH", 1.299)])
+def test_extraction_keeps_the_region_of_the_page_language(lang, kg):
+    from pos_shared.extract.pipeline import extract_evidence
+
+    dl = "<dl><dt>Poids</dt><dd>1.299 kg</dd></dl>"
+    ex = extract_evidence({"snippets": {"lang": lang, "definition_lists": [dl]}})
+    assert [m.mass_kg for m in ex.measurements] == [pytest.approx(kg)]

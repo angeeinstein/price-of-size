@@ -30,6 +30,13 @@ DECIMAL_COMMA = frozenset({
 _DOT_REGIONS = {"de-ch", "de-li", "it-ch", "fr-ch"}  # Swiss conventions: 1'299.50
 
 
+def page_locale(lang: str | None) -> str | None:
+    """The page's language tag as callers pass it here: whole, region included
+    ("fr-CH", not "fr": Swiss pages write 1'299.50)."""
+    tag = (lang or "").strip().lower().replace("_", "-")[:35]
+    return tag or None
+
+
 def decimal_comma(locale: str | None) -> bool:
     """Does the page write decimals with a comma? From its language tag."""
     tag = (locale or "").strip().lower().replace("_", "-")

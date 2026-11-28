@@ -16,7 +16,9 @@ from pos_shared.extract.model import MeasurementCandidate
 
 # German and English first, then fr es it pt pl ru nl sv no fi cs, then ja zh ar he ko th
 MASS_LABEL = re.compile(
-    r"gewicht|weight|\bgewicht\b|\bweight\b|\bmasse\b|\bmass\b|\bpoids\b|\bpeso\b|\bwaga\b|\bvikt\b|\bvekt\b|\bpaino\b|\bhmotnost\b|\bgewicht\b|\bgewichte\b|вес|масса|重さ|重量|وزن|משקל|무게|중량|น้ำหนัก",
+    # "masse" without a leading boundary: "Gesamtmasse", "Nettomasse", "Bruttomasse"
+    r"gewicht|weight|masse\b|\bmass\b|\bpoids\b|\bpeso\b|\bwaga\b|\bvikt\b|\bvekt\b|"
+    r"\bpaino\b|\bhmotnost\b|вес|масса|重さ|重量|وزن|משקל|무게|중량|น้ำหนัก",
     re.I,
 )
 VOLUME_LABEL = re.compile(

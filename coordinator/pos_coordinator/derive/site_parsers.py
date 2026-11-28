@@ -418,7 +418,7 @@ async def score(
         if page is None or not isinstance(answer, dict):
             continue
         snip = (evidence or {}).get("snippets") or {}
-        locale = (snip.get("lang") or "")[:2].lower() or None
+        locale = units.page_locale(snip.get("lang"))
         checked += 1
         qualified += qualified_price(answer)
         passed += await asyncio.to_thread(page_passes, spec, page, answer, locale)
