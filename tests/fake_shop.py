@@ -159,8 +159,10 @@ class FakeShop:
                 return 200, "User-agent: *\nAllow: /\n", {}
             if path.startswith("/p/"):
                 n = path.rsplit("/", 1)[-1]
-                image = "/img/broken.png" if n == "9" else f"/img/{n}.png"
+                image = {"9": "/img/broken.png", "7": "/img/old/7.png"}.get(n, f"/img/{n}.png")
                 return 200, product_page(int(n), image=image), {}
+            if path.startswith("/img/old/"):  # moved: 301 to the new address
+                return 301, "", {"Location": path.replace("/old/", "/")}
             return 200, "<html>not an image</html>", {}
         if host == "127.0.0.5":  # a SPARQL endpoint whose robots.txt disallows it
             if path == "/robots.txt":
@@ -170,7 +172,12 @@ class FakeShop:
         return 404, "unknown host", {}
 
     def image_route(self, host: str, path: str) -> bytes | None:
-        if host != "127.0.0.6" or not path.startswith("/img/") or "broken" in path:
+        if (
+            host != "127.0.0.6"
+            or not path.startswith("/img/")
+            or "broken" in path
+            or "/old/" in path
+        ):
             return None
         import io
 

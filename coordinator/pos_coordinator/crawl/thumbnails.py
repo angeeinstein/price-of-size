@@ -6,6 +6,8 @@ and rate schedule, like any page, and kept as a small WebP (raw kind `thumbnail`
 raw fetch mode `image`). Once per image URL: an image shared by variants, or
 seen again on a re-fetch, is not fetched again for a year. "Fetched" is read from
 the raw layer (raw_fetch), not from job rows, which are pruned after days.
+An image that redirects has its target as the raw fetch's `final_url`; the
+target's own fetch holds the thumbnail.
 
 Settings: `capture_thumbnails` (on/off) and `thumbnail_px` (long side in pixels).
 """

@@ -285,7 +285,9 @@ async def fetch_image(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
     fetch = api.FetchRecord(
         id=uuid7(),
         url=url,
-        final_url=res.final_url,
+        # an image that redirects: where it points, so the page's main_image stays
+        # linked to the thumbnail stored under the target (the job is pruned later)
+        final_url=(res.redirected_to or res.final_url or "")[:8192] or None,
         status=res.status,
         fetched_at=fetched_at,
         mode="image",

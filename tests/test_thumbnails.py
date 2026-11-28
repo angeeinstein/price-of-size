@@ -103,3 +103,14 @@ def _page(ld=None, og=None):
 def test_the_main_image_is_the_products(ld, og, expected):
     out = snippets.capture(_page(ld, og), "https://shop.example/p/1")
     assert out["main_image"] == expected
+
+
+def test_a_long_signed_image_url_is_kept_whole():
+    long = "https://cdn.example/p/1.jpg?sig=" + "a" * 3000
+    out = snippets.capture(_page({"@type": "Product", "image": long}), "https://shop.example/p/1")
+    assert out["main_image"] == long
+    too_long = "https://cdn.example/p/1.jpg?sig=" + "a" * 9000
+    out = snippets.capture(
+        _page({"@type": "Product", "image": too_long}), "https://shop.example/p/1"
+    )
+    assert out["main_image"] is None

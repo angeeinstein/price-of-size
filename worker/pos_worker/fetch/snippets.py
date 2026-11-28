@@ -206,6 +206,9 @@ def _product_photo(src: str | None) -> bool:
     return not words & NOT_PRODUCT_WORDS
 
 
+MAX_IMAGE_URL = 8000  # below the raw layer's 8192 for a fetch URL
+
+
 def main_image(out: dict[str, Any], url: str | None) -> str | None:
     """The product's main image: the schema.org Product's first image, else og:image;
     never an arbitrary <img> of the page (stars, logos, payment icons). URLs that name
@@ -235,7 +238,8 @@ def main_image(out: dict[str, Any], url: str | None) -> str | None:
         ok = urlsplit(absolute).scheme in ("http", "https")
     except ValueError:  # "http://[broken/x.jpg": the image is optional, the page is not
         return None
-    return absolute[:2000] if ok else None
+    # never shortened: a cut signed CDN URL fails; too long to fetch is no image
+    return absolute if ok and len(absolute) <= MAX_IMAGE_URL else None
 
 
 # --- embedded application state ------------------------------------------------------
