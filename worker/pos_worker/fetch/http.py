@@ -135,6 +135,9 @@ class Response:
     error: str | None = None
     truncated: bool = False
     redirected_to: str | None = None  # a redirect to another host, not followed
+    # what was sent: prices, currency and VAT can depend on language, cookies (a chosen
+    # store or country) and the user agent, and none of it can be reconstructed later
+    request: dict[str, str] = field(default_factory=dict)
 
     @property
     def retry_after_s(self) -> float | None:
@@ -155,6 +158,12 @@ class Response:
     @property
     def content_type(self) -> str | None:
         return self.headers.get("content-type")
+
+
+# request headers kept with every fetch (evidence["request"]); cookies included: a store
+# or country a shop remembers changes what it shows
+KEEP_REQUEST = ("user-agent", "accept", "accept-language", "accept-encoding", "cookie")
+MAX_REQUEST_HEADER = 4000
 
 
 def make_client(user_agent: str, timeout_s: float = 30.0) -> httpx.AsyncClient:
@@ -249,6 +258,9 @@ async def _get(
         async with client.stream("GET", url, headers=headers) as r:
             res.status = r.status_code
             res.final_url = str(r.url)
+            res.request = {
+                k: v[:MAX_REQUEST_HEADER] for k, v in r.request.headers.items() if k in KEEP_REQUEST
+            }
             res.headers = {k.lower(): v for k, v in r.headers.items() if k.lower() in KEEP_HEADERS}
             if "set-cookie" in r.headers:
                 res.headers["set-cookie-present"] = "1"

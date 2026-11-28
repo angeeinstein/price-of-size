@@ -18,6 +18,7 @@ import zstandard
 
 from pos_shared import api
 from pos_shared.ids import uuid7
+from pos_shared.version import __version__
 from pos_worker.fetch import blocks, breaker, http, sitemaps, snippets, thumbnails
 from pos_worker.handlers import JobContext, done, handler
 
@@ -92,6 +93,17 @@ async def _store(ctx: JobContext, kind: str, data: bytes, compress: bool = True)
     sha = hashlib.sha256(blob).hexdigest()
     await ctx.upload_raw(kind, sha, blob)
     return sha
+
+
+def _request(job: api.LeasedJob, res: http.Response) -> dict[str, Any]:
+    """How the page was asked for: headers actually sent (language, cookies, user
+    agent), the egress the coordinator leased it to, and this worker's version."""
+    egress = job.payload.get("egress")
+    return {
+        "headers": res.request,
+        "egress": egress if isinstance(egress, dict) else None,
+        "worker_version": __version__,
+    }
 
 
 def _decode(body: bytes, content_type: str | None) -> str:
@@ -208,6 +220,7 @@ async def fetch_http(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
         "truncated": res.truncated,
         "verdict": {"kind": verdict.kind, "reason": verdict.reason},
         "snippets": snip,
+        "request": _request(job, res),
     }
     snippets_sha = await _store(ctx, "snippets", json.dumps(evidence, sort_keys=True).encode())
     # The full page: when asked (retention policy), when the snippets found nothing
@@ -348,6 +361,7 @@ async def fetch_robots(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
                     "body": body,
                     "fetched_at": fetched_at.isoformat(),
                     "error": res.error,
+                    "request": _request(job, res),
                 },
                 sort_keys=True,
             ).encode(),
@@ -415,6 +429,7 @@ async def fetch_sitemap(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
         "urls": parsed.urls if parsed else [],
         "sitemaps": parsed.sitemaps if parsed else [],
         "truncated": parsed.truncated if parsed else False,
+        "request": _request(job, res),
     }
     sha = await _store(ctx, "snippets", json.dumps(evidence, sort_keys=True).encode())
     fetch = api.FetchRecord(
@@ -494,6 +509,7 @@ async def fetch_api(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
         "error": res.error,
         "truncated": res.truncated,
         "verdict": {"kind": verdict.kind, "reason": verdict.reason},
+        "request": _request(job, res),
         "api": {
             "adapter": str(job.payload.get("adapter") or "")[:50] or None,
             "params": params if isinstance(params, dict) else None,

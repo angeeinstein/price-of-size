@@ -333,6 +333,7 @@ _LEASE_KEYS = {
     "refusal_pause_s",
     "keep_html",
     "unblocked_at",
+    "egress",
 }
 
 
