@@ -136,7 +136,11 @@ async def enqueue_urls(
     skip_done_within: timedelta | None = None,
 ) -> EnqueueReport:
     """Queue fetch jobs, once per normalised URL. `skip_done_within` also skips URLs
-    fetched successfully that recently (sitemap cycles, repeated discovery)."""
+    fetched successfully that recently (sitemap cycles, repeated discovery).
+
+    Sitemaps are once per URL *and source*: what a sitemap leads to depends on the
+    source's own patterns, so sources sharing an index (IKEA: one index for every
+    country) each follow it. Pages and images stay once per URL, whichever source."""
     report = EnqueueReport(invalid=[])
     rows, domains, seen = [], {}, set()
     for raw in raw_urls:
@@ -146,7 +150,9 @@ async def enqueue_urls(
             report.invalid.append(raw)
             continue
         key = urls.dedup_key(url)
-        if job_type != "fetch_http":  # e.g. a sitemap and a page at the same URL
+        if job_type == "fetch_sitemap":
+            key = f"{job_type}:{source or ''}:{key}"
+        elif job_type != "fetch_http":  # e.g. an image and a page at the same URL
             key = f"{job_type}:{key}"
         if key in seen:
             report.duplicates += 1

@@ -232,3 +232,32 @@ async def test_known_domains_get_no_new_robots_job(sessionmaker):
             )
         ).scalar_one()
         assert active_robots == 0
+
+
+async def test_sources_sharing_a_sitemap_index_each_follow_it(sessionmaker):
+    """IKEA: one index for every country; each country's source follows it with its
+    own patterns, also while another source's copy is queued or was just fetched."""
+    index = "https://shop.example/sitemaps/sitemap.xml"
+    async with sessionmaker() as s:
+        pl = await scheduler.enqueue_urls(s, [index], "ikea-pl", job_type="fetch_sitemap")
+        jp = await scheduler.enqueue_urls(
+            s, [index], "ikea-jp", job_type="fetch_sitemap", skip_done_within=timedelta(hours=12)
+        )
+        again = await scheduler.enqueue_urls(s, [index], "ikea-pl", job_type="fetch_sitemap")
+        assert (pl.queued, jp.queued, again.queued) == (1, 1, 0)
+        await s.execute(
+            update(Job)
+            .where(Job.type == "fetch_sitemap")
+            .values(status="done", finished_at=func.now())
+        )
+        us = await scheduler.enqueue_urls(
+            s, [index], "ikea-us", job_type="fetch_sitemap", skip_done_within=timedelta(hours=12)
+        )
+        pl_again = await scheduler.enqueue_urls(
+            s, [index], "ikea-pl", job_type="fetch_sitemap", skip_done_within=timedelta(hours=12)
+        )
+        assert (us.queued, pl_again.queued) == (1, 0)  # the cycle guard stays per source
+        # pages stay once per URL, whichever source found them
+        a = await scheduler.enqueue_urls(s, ["https://shop.example/p/1"], "ikea-pl")
+        b = await scheduler.enqueue_urls(s, ["https://shop.example/p/1"], "ikea-jp")
+        assert (a.queued, b.queued) == (1, 0)
