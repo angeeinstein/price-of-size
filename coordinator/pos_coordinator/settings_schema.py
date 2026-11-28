@@ -32,8 +32,11 @@ GROUPS: list[dict[str, Any]] = [
             _f(
                 "user_agent",
                 "User agent",
-                "How the crawler introduces itself to shops. "
-                "Include a way to contact you, e.g. a URL or an e-mail address.",
+                "How the crawler introduces itself to shops, in the usual crawler form "
+                '"Mozilla/5.0 (compatible; Name/version; contact)": some shops answer '
+                'only that form. The name after "compatible;" is the one robots.txt '
+                "rules are matched against. Include a way to contact you, e.g. a URL or an "
+                "e-mail address. Never a real browser's name.",
                 "string",
                 min_length=3,
                 max_length=200,

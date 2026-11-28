@@ -21,7 +21,7 @@ from pos_shared.ids import uuid7
 from pos_worker.fetch import blocks, breaker, http, sitemaps, snippets, thumbnails
 from pos_worker.handlers import JobContext, done, handler
 
-DEFAULT_UA = "PriceOfSizeBot/0.1"
+DEFAULT_UA = "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1)"
 ROBOTS_MAX_BYTES = 500 * 1024  # RFC 9309: crawlers parse at least 500 KiB
 MAX_DELAY_S = 600
 _zstd = zstandard.ZstdCompressor(level=12)

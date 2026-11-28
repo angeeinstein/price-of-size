@@ -30,8 +30,16 @@ def status_kind(status: int | None) -> str:
     return "unreachable"
 
 
+_COMPATIBLE = re.compile(r"\(\s*compatible\s*;\s*([^/;)\s]+)", re.I)
+
+
 def _token(value: str) -> str:
-    return value.split("/", 1)[0].strip().lower()
+    """The product token robots.txt groups are matched against (RFC 9309): the crawler's
+    own name. "PriceOfSizeBot/0.1" gives "priceofsizebot"; so does the usual crawler
+    form "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1; +url)", where "Mozilla" is only a
+    compatibility prefix and must never select a site's rules for browsers."""
+    m = _COMPATIBLE.search(value)
+    return (m.group(1) if m else value.split("/", 1)[0]).strip().lower()
 
 
 @dataclass(frozen=True)

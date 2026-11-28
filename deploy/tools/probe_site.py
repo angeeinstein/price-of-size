@@ -21,7 +21,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
-UA = "PriceOfSizeBot/0.1"
+UA = "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1)"
 MAX_BYTES = 60_000_000
 
 

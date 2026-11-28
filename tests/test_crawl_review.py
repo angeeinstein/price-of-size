@@ -640,3 +640,22 @@ async def test_images_count_as_fetches_only_until_slow_start_ends(sessionmaker):
             await feedback.apply(s, n, {job.id: job}, [r], cfg)
         d = await s.get(DomainState, "cdn.example")
         assert d.pages_fetched == scheduler.SLOW_START_PAGES  # out of slow start, then no more
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
+        "PriceOfSizeBot/0.1",
+        "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1)",
+        "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1; +https://example.org/bot)",
+    ],
+)
+def test_robots_groups_follow_the_crawlers_own_name(agent):
+    """The usual crawler form starts with "Mozilla/5.0 (compatible; ...)": the rules of
+    our own name apply, never a site's rules for browsers ("User-agent: Mozilla")."""
+    ours = "User-agent: *\nAllow: /\n\nUser-agent: PriceOfSizeBot\nDisallow: /\n"
+    assert not robots.allowed("rules", ours, "https://a.example/p/1", agent)
+    browsers = "User-agent: Mozilla\nDisallow: /\n\nUser-agent: *\nAllow: /\n"
+    assert robots.allowed("rules", browsers, "https://a.example/p/1", agent)
+    delays = "User-agent: *\nCrawl-delay: 1\n\nUser-agent: PriceOfSizeBot\nCrawl-delay: 7\n"
+    assert robots.crawl_delay("rules", delays, agent) == 7

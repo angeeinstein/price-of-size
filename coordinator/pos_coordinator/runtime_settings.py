@@ -35,7 +35,7 @@ DEFAULTS: dict[str, Any] = {
     "thumbnail_px": 256,  # long side
     "html_keep_sample_fraction": 0.02,  # ...and a random sample of all others
     # Identifies the crawler honestly; robots.txt rules for this product token apply.
-    "user_agent": "PriceOfSizeBot/0.1",
+    "user_agent": "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1)",
     "postgres_disk_budget_gb": 100,
     "coordinator.run_worker": False,
     # Release the coordinator's own agent should run (None = stay on the current one).

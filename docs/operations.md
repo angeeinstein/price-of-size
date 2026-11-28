@@ -284,7 +284,12 @@ URLs are normalised (tracking parameters dropped) and queued once. Per domain:
   `GET /api/admin/domains/<domain>/events`, unblock or cap a domain with
   `PATCH /api/admin/domains/<domain>` (`{"unblock": true}`, `{"rate_rps": 0.1}`,
   `{"block": {...}}`).
-* The crawler identifies itself with `user_agent` (default `PriceOfSizeBot/0.1`).
+* The crawler identifies itself with `user_agent` (default
+  `Mozilla/5.0 (compatible; PriceOfSizeBot/0.1)`), the usual form of honest crawlers
+  (Googlebot, bingbot): some shops (OBI) answer 404 to anything without the
+  "Mozilla/5.0 (compatible; ...)" prefix. robots.txt rules are matched against the
+  name after `compatible;` (`PriceOfSizeBot`), never against `Mozilla`. Do not set a
+  real browser's user agent: that would be evasion.
 
 ### Sources and discovery
 
@@ -345,7 +350,7 @@ curl -X POST https://pos.example.org/api/admin/sources/wikidata/discover -H "Aut
   to them: query.wikidata.org disallows `/sparql` for crawlers that would follow
   query links, while the query service itself is meant for programs. Its
   User-Agent policy asks for a contact: set `user_agent` to something like
-  `PriceOfSizeBot/0.1 (https://example.org/bot; bot@example.org)`.
+  `Mozilla/5.0 (compatible; PriceOfSizeBot/0.1; +https://example.org/bot; bot@example.org)`.
 * Costs are nominal. The newest cost of an item is its price; older ones are kept
   (`older_cost`). A cost converts to EUR at the ECB rate of the date it refers to
   (its `point in time`, else the item's inception, first flight, launch or service
