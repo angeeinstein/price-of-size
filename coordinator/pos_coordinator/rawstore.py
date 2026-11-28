@@ -21,7 +21,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-KINDS = ("snippets", "html", "dataset")
+KINDS = ("snippets", "html", "dataset", "thumbnail")  # thumbnail: WebP, not zstd
 MARKER = ".pos-rawstore"
 SETTING_KEY = "_raw_store_id"  # internal row in the setting table (not a runtime switch)
 

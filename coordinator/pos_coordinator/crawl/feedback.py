@@ -109,7 +109,7 @@ async def apply(
             resumed.append((ds.domain, list(ds.pending_discovery)))
             ds.pending_discovery = None
         target = r.output.get("redirect_to")
-        if job.type in ("fetch_http", "fetch_sitemap") and isinstance(target, str):
+        if job.type in ("fetch_http", "fetch_sitemap", "fetch_image") and isinstance(target, str):
             redirects.append((job, target))
     for job, target in redirects:
         await _follow_redirect(session, job, target)
@@ -126,7 +126,8 @@ def _apply_one(session, job: Job, ds: DomainState, eg: DomainEgressState, out, n
             first = now + timedelta(seconds=ds.robots_crawl_delay_s)
             eg.next_slot_at = max(eg.next_slot_at or first, first)
     else:
-        ds.pages_fetched = (ds.pages_fetched or 0) + 1
+        if job.type != "fetch_image":  # pages count (first pages kept, slow start)
+            ds.pages_fetched = (ds.pages_fetched or 0) + 1
         ds.last_fetch_at = now
     _apply_rate(session, ds, eg, out, now, cfg, job)
     ds.updated_at = func.now()

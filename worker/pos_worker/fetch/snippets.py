@@ -11,12 +11,13 @@ Bump SNIPPETS_VERSION whenever what is captured changes.
 import json
 import re
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 from lxml import etree, html
 
 from pos_shared.extract.appstate import is_box_list_segment, is_package_segment
 
-SNIPPETS_VERSION = "2"
+SNIPPETS_VERSION = "3"  # 3: main_image
 
 MAX_ITEMS = 60  # per kind
 MAX_ITEM_CHARS = 200_000  # per captured element
@@ -147,10 +148,64 @@ def capture(page: bytes | str, url: str | None = None) -> dict[str, Any]:
         if len(images) >= 40:
             break
     out["image_urls"] = images
+    out["main_image"] = main_image(out, url)
 
     out["has_structured_data"] = _has_product(out)
     out["chars"] = MAX_TOTAL_CHARS - budget.left
     return out
+
+
+def _image_url(value: Any) -> str | None:
+    """schema.org `image`: a URL, an ImageObject, or a list of either."""
+    if isinstance(value, list):
+        for v in value:
+            if u := _image_url(v):
+                return u
+        return None
+    if isinstance(value, dict):
+        return _image_url(value.get("contentUrl") or value.get("url"))
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _products(node: Any, depth: int = 0):
+    if depth > 6:
+        return
+    if isinstance(node, list):
+        for n in node:
+            yield from _products(n, depth + 1)
+    elif isinstance(node, dict):
+        types = node.get("@type")
+        types = types if isinstance(types, list) else [types]
+        if any(t in ("Product", "ProductGroup", "IndividualProduct") for t in types):
+            yield node
+        for key in ("@graph", "hasVariant", "mainEntity", "itemListElement", "item"):
+            if key in node:
+                yield from _products(node[key], depth + 1)
+
+
+def main_image(out: dict[str, Any], url: str | None) -> str | None:
+    """The product's main image: the schema.org Product's first image, else og:image.
+    Absolute, http(s) only; the thumbnail is fetched from it as its own job."""
+    found = None
+    for text in out.get("json_ld") or []:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        for product in _products(data):
+            if found := _image_url(product.get("image")):
+                break
+        if found:
+            break
+    if not found:
+        og = (out.get("meta") or {}).get("og:image") or []
+        found = og[0].strip() if og and og[0].strip() else None
+    if not found:
+        return None
+    absolute = urljoin(url or "", found)
+    return absolute[:2000] if urlsplit(absolute).scheme in ("http", "https") else None
 
 
 # --- embedded application state ------------------------------------------------------

@@ -25,6 +25,7 @@ DIST = {
     "argon2": "argon2-cffi",
     "pydantic_settings": "pydantic-settings",
     "yaml": "pyyaml",
+    "PIL": "pillow",
 }
 # provided by a declared distribution (e.g. starlette comes with fastapi)
 PROVIDED_BY = {"starlette": "fastapi", "httpcore": "httpx", "anyio": "httpx"}
