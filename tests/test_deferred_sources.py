@@ -115,3 +115,20 @@ async def test_deferring_a_running_shop_stops_its_crawl(admin, sessionmaker):
             )
         ).scalar_one()
     assert late == 0
+
+
+async def test_saving_a_deferred_source_again_ends_jobs_that_came_back(admin, sessionmaker):
+    from pos_coordinator.crawl import scheduler
+
+    r = await admin.put("/api/admin/sources/rei", json={"status": "deferred", "config": DEFERRED})
+    assert r.status_code == 200
+    async with sessionmaker() as s:  # e.g. a lease that expired after the deferral
+        await scheduler.enqueue_urls(s, ["https://www.rei.com/product/1"], "rei")
+        await s.commit()
+    r = await admin.put("/api/admin/sources/rei", json={"status": "deferred", "config": DEFERRED})
+    assert r.status_code == 200
+    async with sessionmaker() as s:
+        statuses = (
+            (await s.execute(select(Job.status).where(Job.type == "fetch_http"))).scalars().all()
+        )
+    assert statuses == ["cancelled"]

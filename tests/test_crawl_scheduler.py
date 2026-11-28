@@ -261,3 +261,21 @@ async def test_sources_sharing_a_sitemap_index_each_follow_it(sessionmaker):
         a = await scheduler.enqueue_urls(s, ["https://shop.example/p/1"], "ikea-pl")
         b = await scheduler.enqueue_urls(s, ["https://shop.example/p/1"], "ikea-jp")
         assert (a.queued, b.queued) == (1, 0)
+
+
+async def test_jobs_of_a_stopped_source_are_cancelled_not_handed_out(sessionmaker):
+    """A job leased while its source was deferred can come back to the queue (retry,
+    expired lease); it ends at the next lease instead of being fetched."""
+    from pos_coordinator.models import Source
+
+    async with sessionmaker() as s:
+        n = await _node(s, "1.1.1.1")
+        await _setup(s, n_urls=3)
+        await scheduler.enqueue_urls(s, [f"https://{DOMAIN}/q/1"], "other")
+        s.add(Source(name="test", type="scraper", status="deferred", config={}))
+        cfg = await _cfg(s)
+        handed = await scheduler.lease_fetch(s, n, ["fetch_http"], 10, cfg)
+        assert [h.job.payload["source"] for h in handed] == ["other"]
+        mine = Job.payload["source"].astext == "test"
+        rows = (await s.execute(select(Job.status, Job.last_error).where(mine))).all()
+        assert set(rows) == {("cancelled", "source deferred")}

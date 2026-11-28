@@ -260,7 +260,7 @@ async def _save_source(
         session.add(src)
         change = "created"
     elif (src.type, src.status, src.config) == (body.type, body.status, body.config):
-        return src, "unchanged"
+        change = "unchanged"
     else:
         src.type, src.status, src.config = body.type, body.status, body.config
         change = "updated"
@@ -282,7 +282,9 @@ async def _save_source(
             )
         )
         details["cancelled_jobs"] = cancelled.rowcount
-    session.add(AuditLog(actor=admin.name, action=action, target=name, details=details))
+    # saving a stopped source again still ends jobs that came back to the queue
+    if change != "unchanged" or details.get("cancelled_jobs"):
+        session.add(AuditLog(actor=admin.name, action=action, target=name, details=details))
     return src, change
 
 

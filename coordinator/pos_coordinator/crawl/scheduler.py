@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pos_coordinator import runtime_settings
 from pos_coordinator.crawl import ratecontrol, robots, urls
-from pos_coordinator.models import DomainEgressState, DomainState, Job, Node
+from pos_coordinator.models import DomainEgressState, DomainState, Job, Node, Source
 from pos_shared.ids import uuid7
 
 log = logging.getLogger(__name__)
@@ -480,10 +480,32 @@ async def _lease_domain(
         .all()
     )
 
+    # A source deferred or disabled meanwhile: its jobs end here. Saving the source
+    # cancels what is queued, but a job leased at that moment can come back (retry,
+    # expired lease) and must not be fetched then.
+    names = {n for j in jobs if isinstance(n := j.payload.get("source"), str)}
+    stopped: dict[str, str] = {}
+    if names:
+        stopped = dict(
+            (
+                await session.execute(
+                    select(Source.name, Source.status).where(
+                        Source.name.in_(names), Source.status.in_(("deferred", "disabled"))
+                    )
+                )
+            ).all()
+        )
+
     out: list[Handout] = []
     for job in jobs:
         if len(out) >= want:
             break
+        if job.payload.get("source") in stopped:
+            job.status = "cancelled"
+            job.last_error = f"source {stopped[job.payload['source']]}"
+            job.finished_at = func.now()
+            job.updated_at = func.now()
+            continue
         url = job.payload.get("url", "")
         # every address the worker may request: the key and, for images, the literal one
         asked = [url] + [u for u in [job.payload.get("fetch_url")] if isinstance(u, str)]
