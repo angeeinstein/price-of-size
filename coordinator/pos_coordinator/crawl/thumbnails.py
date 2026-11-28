@@ -9,6 +9,11 @@ the raw layer (raw_fetch), not from job rows, which are pruned after days.
 An image that redirects has its target as the raw fetch's `final_url`; the
 target's own fetch holds the thumbnail.
 
+The job is keyed by the normalised URL (dedup, rate, robots.txt), but the worker
+requests the address exactly as the page gave it (`fetch_url`): image CDNs often sign
+the literal path and query, and normalising them ("%20" to "+", dropped tracking
+parameters) would break the signature.
+
 Settings: `capture_thumbnails` (on/off) and `thumbnail_px` (long side in pixels).
 """
 
@@ -59,21 +64,32 @@ async def process_results(
     queued = 0
     for (source, priority), images in by_source.items():
         images = [u for u in images if _normalized(u) not in fetched]
-        if not images:
-            continue
-        report = await scheduler.enqueue_urls(
-            session,
-            images,
-            source,
-            priority,
-            job_type=JOB_TYPE,
-            extra_payload={"px": px},
-            skip_done_within=REFETCH,
-        )
-        queued += report.queued
-        if report.invalid:
-            log.info("thumbnails: %d image URLs not valid, skipped", len(report.invalid))
+        plain = [u for u in images if _normalized(u) == u]
+        # one call per image whose literal address differs from its key (fetch_url)
+        batches = [(plain, {"px": px})] if plain else []
+        batches += [
+            ([u], {"px": px, "fetch_url": u})
+            for u in images
+            if _normalized(u) not in (None, u) and _same_host(u, _normalized(u))
+        ]
+        for batch, extra in batches:
+            report = await scheduler.enqueue_urls(
+                session,
+                batch,
+                source,
+                priority,
+                job_type=JOB_TYPE,
+                extra_payload=extra,
+                skip_done_within=REFETCH,
+            )
+            queued += report.queued
+            if report.invalid:
+                log.info("thumbnails: %d image URLs not valid, skipped", len(report.invalid))
     return queued
+
+
+def _same_host(a: str, b: str | None) -> bool:
+    return b is not None and urls.host_of(a) == urls.host_of(b)
 
 
 def _normalized(url: str) -> str | None:

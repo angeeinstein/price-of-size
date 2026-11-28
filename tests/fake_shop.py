@@ -12,6 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+SIGNED_IMAGE = "/img/s/8.png?txt=hello%20world&utm_source=sig"
 ROBOTS_A = "User-agent: *\nDisallow: /private\nCrawl-delay: 0.2\n"
 
 
@@ -159,7 +160,11 @@ class FakeShop:
                 return 200, "User-agent: *\nAllow: /\n", {}
             if path.startswith("/p/"):
                 n = path.rsplit("/", 1)[-1]
-                image = {"9": "/img/broken.png", "7": "/img/old/7.png"}.get(n, f"/img/{n}.png")
+                image = {
+                    "9": "/img/broken.png",
+                    "7": "/img/old/7.png",
+                    "8": SIGNED_IMAGE,  # works only exactly as given
+                }.get(n, f"/img/{n}.png")
                 return 200, product_page(int(n), image=image), {}
             if path.startswith("/img/old/"):  # moved: 301 to the new address
                 return 301, "", {"Location": path.replace("/old/", "/")}
@@ -177,6 +182,7 @@ class FakeShop:
             or not path.startswith("/img/")
             or "broken" in path
             or "/old/" in path
+            or (path.startswith("/img/s/") and path != SIGNED_IMAGE)
         ):
             return None
         import io

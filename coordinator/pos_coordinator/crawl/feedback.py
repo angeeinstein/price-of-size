@@ -153,6 +153,8 @@ async def _follow_redirect(session: AsyncSession, job: Job, target: str) -> None
     for key in ("depth", "px"):  # a sitemap keeps its nesting depth, an image its size
         if job.payload.get(key) is not None:
             extra[key] = job.payload[key]
+    if job.type == "fetch_image":
+        extra["fetch_url"] = target  # the Location as given (signed CDN URLs)
     await scheduler.enqueue_urls(
         session,
         [target],

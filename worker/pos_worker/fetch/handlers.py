@@ -255,6 +255,15 @@ async def fetch_http(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
 IMAGE_MAX_BYTES = 15_000_000
 
 
+def _literal_url(value: object, domain: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return value if urlsplit(value).hostname == domain else None
+    except ValueError:
+        return None
+
+
 @handler("fetch_image")
 async def fetch_image(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
     """A product's main image, kept as a small WebP thumbnail (raw kind `thumbnail`).
@@ -262,7 +271,9 @@ async def fetch_image(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
     snippets name the same URL as `main_image`, which links the two."""
     url = str(job.payload["url"])
     domain = urlsplit(url).hostname or ""
-    got = await _gated_fetch(job, url, IMAGE_MAX_BYTES)
+    # the address exactly as the page gave it (signed CDN URLs), on the job's own host
+    target = _literal_url(job.payload.get("fetch_url"), domain) or url
+    got = await _gated_fetch(job, target, IMAGE_MAX_BYTES)
     if got is None:
         return _skipped(job, domain)
     fetched_at, res = got

@@ -337,7 +337,7 @@ async def test_a_product_page_brings_its_thumbnail(app, admin, sessionmaker, sho
     from PIL import Image
 
     await _fast_rates(admin)
-    pages = [shop.url("127.0.0.6", f"/p/{i}") for i in (1, 2, 9, 7)]
+    pages = [shop.url("127.0.0.6", f"/p/{i}") for i in (1, 2, 9, 7, 8)]
     await admin.post("/api/admin/crawl/urls", json={"urls": pages, "source": "pics"})
     worker = await make_agent(app, admin, tmp_path / "w", "w")
 
@@ -349,7 +349,7 @@ async def test_a_product_page_brings_its_thumbnail(app, admin, sessionmaker, sho
                         Job.type == "fetch_image", Job.status.in_(("done", "failed"))
                     )
                 )
-            ).scalar_one() == 5  # 4 images, one of them redirected
+            ).scalar_one() == 6  # 5 images, one of them redirected
 
     await _run_until(worker, images_done)
     async with sessionmaker() as s:
@@ -363,9 +363,13 @@ async def test_a_product_page_brings_its_thumbnail(app, admin, sessionmaker, sho
             .all()
         )
         d = await s.get(DomainState, "127.0.0.6")
+    signed = next(r for r in rows if "/img/s/" in r.url)
+    assert signed.blob_sha256, signed.error  # fetched exactly as the page gave it
+    assert signed.final_url.endswith("/img/s/8.png?txt=hello%20world&utm_source=sig")
+    rows = [r for r in rows if r is not signed]
     paths = [r.url.split("/img/", 1)[-1] for r in rows]
     assert paths == ["1.png", "2.png", "7.png", "broken.png", "old/7.png"]
-    assert d.pages_fetched == 4  # images are not pages
+    assert d.pages_fetched == 5  # images are not pages
     good, broken, moved = rows[0], rows[3], rows[4]
     assert moved.status == 301 and moved.final_url == rows[2].url and rows[2].blob_sha256
     assert broken.blob_sha256 is None and broken.error.startswith("not_an_image")
