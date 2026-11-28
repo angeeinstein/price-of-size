@@ -1,6 +1,7 @@
 """Regressions from the independent review of the crawl code (each was reproduced)."""
 
 import asyncio
+import re
 import uuid
 from datetime import timedelta
 
@@ -495,3 +496,60 @@ async def test_sitemap_url_pattern_limits_followed_children(sessionmaker):
         assert queued == children[:2]
     with pytest.raises(discovery.SourceConfigError):
         discovery.validate_config({"sitemap_url_pattern": "("})
+
+
+async def test_a_source_sample_is_stable_and_keyed(sessionmaker):
+    """sample_share keeps a fixed part of the pages; with a key pattern, the same
+    article is in or out in every country."""
+    from pos_coordinator.models import Source
+
+    key = re.compile(
+        discovery.validate_config({"sample_share": 0.3, "sample_key_pattern": r"-(\d{8})/?$"})[
+            "sample_key_pattern"
+        ]
+    )
+    arts = [f"{n:08d}" for n in range(10_000_000, 10_002_000)]
+    at = [discovery.in_sample(f"https://www.ikea.com/at/de/p/x-{a}/", 0.3, key) for a in arts]
+    jp = [discovery.in_sample(f"https://www.ikea.com/jp/ja/p/y-{a}/", 0.3, key) for a in arts]
+    assert at == jp
+    assert 0.25 < sum(at) / len(at) < 0.35
+    assert discovery.in_sample("https://x.example/p/1", None, None)
+    # a first group that took no part in the match: the whole match is the key
+    alt = re.compile(r"(?:/item/(\d+)|/p/\d+)$")
+    assert discovery.in_sample("https://x.example/p/123", 0.5, alt) == discovery.in_sample(
+        "https://y.example/p/123", 0.5, alt
+    )
+
+    async with sessionmaker() as s:
+        src = Source(
+            name="ikea-jp",
+            type="scraper",
+            config=discovery.validate_config({"sample_share": 0.5}),
+        )
+        s.add(src)
+        await s.flush()
+        sitemap = Job(
+            type="fetch_sitemap",
+            payload={"url": "https://www.ikea.com/sitemaps/prod-ja-JP_1.xml", "source": "ikea-jp"},
+            domain="www.ikea.com",
+        )
+        locs = [f"https://www.ikea.com/jp/ja/p/p-{n}/" for n in range(200)]
+        await discovery._follow(
+            s, sitemap, {"sitemaps": [], "urls": [{"loc": u} for u in locs]}, src
+        )
+        queued = set(
+            (
+                await s.execute(select(Job.payload["url"].astext).where(Job.type == "fetch_http"))
+            ).scalars()
+        )
+        assert queued == {u for u in locs if discovery.in_sample(u, 0.5, None)}
+        assert 60 < len(queued) < 140
+
+    for bad in (
+        {"sample_share": 0},
+        {"sample_share": 1.5},
+        {"sample_share": True},
+        {"sample_key_pattern": "-(\\d+)"},
+    ):
+        with pytest.raises(discovery.SourceConfigError):
+            discovery.validate_config(bad)
