@@ -9,6 +9,8 @@ A source's config (table `source`, type `scraper`) steers discovery:
       "product_url_pattern": "/p/[^/]+-\\d+/?$",           # which sitemap URLs to fetch
       "sitemap_url_pattern": "prod-de-AT_\\d+\\.xml$",       # which child sitemaps to follow
       "allow_domains": ["cdn.shop.example"],               # beyond the sitemap's own host
+      "sample_share": 0.2,                                 # fetch a fixed 20% of the pages
+      "sample_key_pattern": "-(s?\\d{8})/?$",               # sample by this group (article no.)
       "priority": 0
     }
 
@@ -22,8 +24,14 @@ on other hosts than the sitemap's are ignored unless allowed explicitly; so are
 Sitemaps are untrusted input: an index may list itself or form cycles, so
 nesting is capped and sitemaps (and pages) fetched recently are not queued again.
 One broken sitemap result never blocks the rest of a result batch.
+
+A sample (`sample_share`) is chosen by a hash of the page URL, or of the first
+group of `sample_key_pattern` when it matches: the same pages on every discovery
+round, and with a key such as the article number, the same products in every
+country of a shop (one rate limit per domain makes whole catalogues slow).
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -53,7 +61,7 @@ class SourceConfigError(ValueError):
 
 
 def validate_config(config: dict[str, Any]) -> dict[str, Any]:
-    for key in ("product_url_pattern", "sitemap_url_pattern"):
+    for key in ("product_url_pattern", "sitemap_url_pattern", "sample_key_pattern"):
         pattern = config.get(key)
         if pattern is None:
             continue
@@ -69,7 +77,25 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             raise SourceConfigError(f"{key} must be a list of strings")
     if not isinstance(config.get("priority", 0), int):
         raise SourceConfigError("priority must be an integer")
+    share = config.get("sample_share")
+    if share is not None and (
+        isinstance(share, bool) or not isinstance(share, int | float) or not 0 < share <= 1
+    ):
+        raise SourceConfigError("sample_share must be a number above 0 and at most 1")
+    if config.get("sample_key_pattern") is not None and share is None:
+        raise SourceConfigError("sample_key_pattern needs sample_share")
     return config
+
+
+def in_sample(url: str, share: float | None, key_pattern: "re.Pattern[str] | None") -> bool:
+    """Deterministic: a page (or its key) is in or out of the sample on every round."""
+    if share is None or share >= 1:
+        return True
+    key = url
+    if key_pattern is not None and (m := key_pattern.search(url)):
+        key = m.group(1) if m.groups() else m.group(0)
+    h = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
+    return h < share * 2**64
 
 
 def _base_url(cfg: dict[str, Any], domain: str) -> str:
@@ -220,12 +246,15 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
     elif children:
         log.warning("sitemap %s: nested too deep, children ignored", job.payload["url"])
     pattern = re.compile(cfg["product_url_pattern"]) if cfg.get("product_url_pattern") else None
+    share = cfg.get("sample_share")
+    key_pattern = re.compile(cfg["sample_key_pattern"]) if cfg.get("sample_key_pattern") else None
     pages = [
         e["loc"]
         for e in evidence.get("urls", [])
         if isinstance(e, dict)
         and same_site(e.get("loc"))
         and (pattern is None or pattern.search(e["loc"]))
+        and in_sample(e["loc"], share, key_pattern)
     ]
     if pages:
         report = await scheduler.enqueue_urls(
