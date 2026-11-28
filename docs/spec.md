@@ -146,6 +146,8 @@ An armrest cover then drops out of dimension plots and stays in mass plots.
 4. Else, for a multipack of identical pieces, the per-piece mass and volume times `pack_count`, marked as scaled; box dimensions are not scaled (six glasses side by side have no single box).
 5. Rows with `subject` part, interior, yield or install_space never become the size.
 
+Steps 1–5 choose the dimensions. Mass, true volume and area are chosen separately, by the same scope rule, because they often sit in other rows than the dimensions: the item's own value first (any `state`; mass does not change when a chair is folded), else the package (gross, marked), else scaled per piece; never from a `fits_target` row. Envelope density combines the chosen dimensions and mass and records whether both came from the same subject (item with item, or package with package) or are mixed; mixed pairs are flagged and shown separately.
+
 Alternative policies (as sold: stowed state or package first; per piece, which pairs per-piece rows with the price divided by `pack_count`; package only) are switchable in the Explorer. Extreme shape ratios only raise a flag; they never decide what a product is, or the analysis becomes circular.
 
 **Detection.** Defaults come per taxonomy category, overridden per product: one LLM pass over the ~5,500 categories gives priors for `fit_relation`, `physicality`, `consumable`, `completeness` and the usual `sale_quantity`. Per product, the shop's own labels ("Rollenlänge", "auf Rolle", "zusammengeklappt", "max. Länge", "passend für", "Paket 2 von 3"), the unit price and the LLM extraction override the prior. Each value records whether it came from the page, the category prior or the LLM.
