@@ -188,11 +188,17 @@ async def _gated_fetch(job: api.LeasedJob, url: str, max_bytes: int, **fetch_kw)
     async with _GATE.in_flight(domain):
         if breaker.paused(domain):
             return None
-        async with _LIMIT:
+        async with contextlib.AsyncExitStack() as slot:
+            # Jobs of one domain queue on its lock *outside* the limiter: only the one
+            # whose turn is next holds an HTTP slot while it waits for its start time,
+            # so a busy domain's waiting jobs never take the slots of other domains.
             async with _GATE.lock(domain):
+                await slot.enter_async_context(_LIMIT)
                 if breaker.paused(domain):  # tripped while we waited for a slot
                     return None
                 await _GATE.wait(domain, interval)
+                if breaker.paused(domain):  # an overlapping request tripped it meanwhile
+                    return None
             client = client_for(str(job.payload.get("user_agent") or DEFAULT_UA))
             fetched_at = datetime.now(UTC)
             res = await http.fetch(client, url, max_bytes=max_bytes, **fetch_kw)

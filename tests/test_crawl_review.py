@@ -136,6 +136,66 @@ async def test_requests_to_one_domain_overlap_up_to_the_cap(monkeypatch):
     assert took < 1.4, took  # two waves of 0.5 s, not six requests one after another
 
 
+async def test_a_busy_domain_does_not_hold_the_slots_of_others(monkeypatch):
+    """Two HTTP slots, four jobs for A spaced 0.3 s apart: B goes out at once, not
+    after A's waiters (only the job whose turn is next holds a slot while waiting)."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    monkeypatch.setattr(fetch_handlers, "_GATE", fetch_handlers._DomainGate())
+    fetch_handlers.set_concurrency(2)
+    loop = asyncio.get_running_loop()
+    started: dict[str, float] = {}
+
+    async def quick_fetch(client, url, max_bytes=0):
+        started[url] = loop.time()
+        await asyncio.sleep(0.03)
+        return fetch_handlers.http.Response(url=url, status=200)
+
+    class Job:
+        def __init__(self, url, interval):
+            self.payload = {"url": url, "delay_s": 0, "interval_s": interval}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", quick_fetch)
+    t0 = loop.time()
+    jobs = [Job(f"https://a.example/{i}", 0.3) for i in range(4)]
+    jobs.append(Job("https://b.example/1", 0.3))
+    try:
+        await asyncio.gather(*(fetch_handlers._gated_fetch(j, j.payload["url"], 10) for j in jobs))
+    finally:
+        fetch_handlers.set_concurrency(8)
+    assert started["https://b.example/1"] - t0 < 0.15, started
+
+
+async def test_a_request_waiting_for_its_turn_respects_a_new_pause(monkeypatch):
+    """An overlapping request trips the breaker (429) while the next one waits for its
+    start time: the waiting one is not sent."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    monkeypatch.setattr(fetch_handlers, "_GATE", fetch_handlers._DomainGate())
+    sent = []
+
+    async def tripping_fetch(client, url, max_bytes=0):
+        sent.append(url)
+        await asyncio.sleep(0.1)
+        breaker.trip("pause.example", "throttled", 30)
+        return fetch_handlers.http.Response(url=url, status=429)
+
+    class Job:
+        def __init__(self, i):
+            self.payload = {"url": f"https://pause.example/{i}", "delay_s": 0, "interval_s": 0.3}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", tripping_fetch)
+    try:
+        results = await asyncio.gather(
+            *(fetch_handlers._gated_fetch(Job(i), Job(i).payload["url"], 10) for i in range(2))
+        )
+    finally:
+        breaker.reset()
+    assert sent == ["https://pause.example/0"] and results[1] is None
+
+
 # --- with the database -------------------------------------------------------------
 
 
