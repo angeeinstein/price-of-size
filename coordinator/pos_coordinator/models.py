@@ -80,6 +80,8 @@ class Source(Base):
     config: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     status: Mapped[str] = mapped_column(Text, server_default="active")
     created_at: Mapped[datetime] = created()
+    # last discovery (by hand or scheduled): scheduled re-discovery starts from it
+    discovered_at: Mapped[datetime | None] = mapped_column(TS)
 
 
 class DomainState(Base):

@@ -92,7 +92,7 @@ export type DomainEvent = { at: string; kind: string; reason: string | null;
   egress_group: string | null; old_rate_rps: number | null; new_rate_rps: number | null };
 
 export type SourceRow = { name: string; type: string; status: string;
-  config: Record<string, unknown>; created_at: string };
+  config: Record<string, unknown>; created_at: string; discovered_at?: string | null };
 
 export type ReleaseRow = { manifest: { version: string; images: Record<string, string>;
   created_at: string }; signature: string; key_id: string; notes: string | null };

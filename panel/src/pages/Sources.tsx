@@ -8,6 +8,7 @@ import { Input, Label } from "@/components/ui/input";
 import { Empty } from "@/components/ui/table";
 import { api, ApiError, type SourceRow } from "@/lib/api";
 import { useIsAdmin } from "@/lib/auth";
+import { fmtAgo } from "@/lib/utils";
 
 type Config = Record<string, unknown>;
 
@@ -357,7 +358,8 @@ export function SourcesPage() {
               <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start sm:justify-between md:px-5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-medium">{s.name}
-                    <Badge tone={s.status === "active" ? "ok" : s.status === "deferred" ? "warn" : "muted"}>{s.status}</Badge></div>
+                    <Badge tone={s.status === "active" ? "ok" : s.status === "deferred" ? "warn" : "muted"}>{s.status}</Badge>
+                    {s.discovered_at && <span className="text-xs font-normal text-muted">discovered {fmtAgo(s.discovered_at)}</span>}</div>
                   {s.status === "deferred" && <DeferralLine config={s.config} />}
                   <ConfigSummary config={s.config} />
                   {msg[s.name] && <div className="mt-1 text-sm text-muted">{msg[s.name]}</div>}

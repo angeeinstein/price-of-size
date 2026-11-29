@@ -369,6 +369,16 @@ curl -X POST https://pos.example.org/api/admin/sources/import -H "Authorization:
      "deferred": {"reason": "bot_block", "retry_with": "permission"}}}]}'
 ```
 
+### Coming back: new products and price history
+
+* **Re-discovery** (`rediscover_interval_days`, default 7, 0 = off): sources discovered
+  before are discovered again, for pages never fetched; known pages are not re-crawled.
+  A source counts as discovered from its first Discover (by hand, import or here).
+* **Re-fetch sample** (`refetch_share`, default 0.05; `refetch_interval_days`, 90): a fixed
+  share of the products, by a hash of the page, is fetched again when its page is older
+  than the interval. That is the price, rating and availability history, which cannot
+  be fetched later. Re-fetches queue below new pages, at most 20,000 an hour.
+
 ### Thumbnails
 
 After a product page, its main image (the schema.org Product image, else og:image) is

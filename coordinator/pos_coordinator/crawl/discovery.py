@@ -35,7 +35,7 @@ import hashlib
 import json
 import logging
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -45,7 +45,7 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pos_coordinator.crawl import scheduler, urls
-from pos_coordinator.models import DomainState, Job, Source
+from pos_coordinator.models import DomainState, Job, RawFetch, Source
 from pos_coordinator.rawstore import RawStore, StoreUnavailable
 from pos_shared.api import JobOutcome, JobResult
 
@@ -121,10 +121,17 @@ def _domain_sitemaps(
     return named or [_base_url(cfg, domain) + "sitemap.xml"]
 
 
-async def discover(session: AsyncSession, source: Source) -> dict[str, int]:
+async def discover(
+    session: AsyncSession, source: Source, *, new_only: bool = False
+) -> dict[str, int]:
     """Queue the entry points of a source: its sitemaps (explicit and from robots.txt)
     and its seed pages. Domains whose robots.txt is not known yet get it fetched first;
-    their sitemaps are queued when it arrives (`resume`)."""
+    their sitemaps are queued when it arrives (`resume`).
+
+    `new_only` (scheduled re-discovery): the sitemaps queue only pages never fetched,
+    so a weekly round finds new products instead of re-crawling the shop; old pages
+    come back through the re-fetch sample (crawl/revisit.py)."""
+    source.discovered_at = datetime.now(UTC)
     cfg = source.config or {}
     allowed = {d.lower() for d in cfg.get("allow_domains", [])}
     sitemap_urls = list(cfg.get("sitemaps", []))
@@ -152,12 +159,31 @@ async def discover(session: AsyncSession, source: Source) -> dict[str, int]:
         source.name,
         SITEMAP_PRIORITY,
         job_type="fetch_sitemap",
+        extra_payload={"new_only": True} if new_only else None,
         skip_done_within=SITEMAP_REFETCH,
     )
-    p = await scheduler.enqueue_urls(
-        session, list(cfg.get("seeds", [])), source.name, int(cfg.get("priority", 0))
-    )
+    seeds = list(cfg.get("seeds", []))
+    if new_only:
+        seeds = await _unfetched(session, seeds)
+    p = await scheduler.enqueue_urls(session, seeds, source.name, int(cfg.get("priority", 0)))
     return {"sitemaps": s.queued, "seeds": p.queued, "waiting_for_robots": waiting}
+
+
+async def _unfetched(session: AsyncSession, pages: list[str]) -> list[str]:
+    """The pages without a fetch in the raw layer (by normalised URL)."""
+    by_key = {n: u for u in pages if (n := _normalized(u))}
+    known: set[str] = set()
+    keys = list(by_key)
+    for i in range(0, len(keys), 5000):
+        part = keys[i : i + 5000]
+        known |= set(
+            (
+                await session.execute(
+                    select(RawFetch.url).where(RawFetch.url.in_(part), RawFetch.mode == "http")
+                )
+            ).scalars()
+        )
+    return [u for n, u in by_key.items() if n not in known]
 
 
 async def resume(session: AsyncSession, domain: str, source_names: list[str]) -> None:
@@ -236,6 +262,7 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
         for u in evidence.get("sitemaps", [])
         if same_site(u) and _normalized(u) != me and (wanted is None or wanted.search(u))
     ]
+    new_only = bool(job.payload.get("new_only"))
     if children and depth <= MAX_SITEMAP_DEPTH:
         await scheduler.enqueue_urls(
             session,
@@ -243,7 +270,7 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
             name,
             SITEMAP_PRIORITY,
             job_type="fetch_sitemap",
-            extra_payload={"depth": depth},
+            extra_payload={"depth": depth, **({"new_only": True} if new_only else {})},
             skip_done_within=SITEMAP_REFETCH,
         )
     elif children:
@@ -259,6 +286,8 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
         and (pattern is None or pattern.search(e["loc"]))
         and in_sample(e["loc"], share, key_pattern)
     ]
+    if pages and new_only:
+        pages = await _unfetched(session, pages)
     if pages:
         report = await scheduler.enqueue_urls(
             session, pages, name, int(cfg.get("priority", 0)), skip_done_within=PAGE_REFETCH

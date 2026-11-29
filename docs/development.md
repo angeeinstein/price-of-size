@@ -142,7 +142,7 @@ Next steps:
 - [x] Discovery: sitemaps (from robots.txt or explicit), indexes, gzip, per-source URL patterns
 - [x] API sources (`crawl/apisources.py`, `fetch_api` jobs): Wikidata SPARQL per class,
       paged; one fetch derives many products (`pos_shared/extract/wikidata.py`)
-- [ ] Discovery from category pages (links), scheduled re-discovery and re-fetch
+- [ ] Discovery from category pages (links)
 - [ ] Browser fetching (Playwright) for pages without data over plain HTTP
 - [ ] Node dashboard (local web UI) and quiet hours; Raspberry Pi SD-card friendly spool
 
@@ -214,7 +214,9 @@ In this order, because capture is the part that cannot be repeated later:
 - [x] Source sampling (`sample_share`, `sample_key_pattern`) and `deploy/tools/probe_site.py`
 - [x] Sources import and export (`POST /api/admin/sources/import`, Sources page):
       all or nothing, with a dry run and optional discovery; sitemap jobs per source
-- [ ] Scheduled re-fetch of a sample (price and rating history)
+- [x] Scheduled re-fetch of a sample (price and rating history) and re-discovery of
+      new products (`crawl/revisit.py`, settings `refetch_share`, `refetch_interval_days`,
+      `rediscover_interval_days`; `source.discovered_at`)
 - [ ] Size model columns (offer, product, measurement; expand-only: `basis` and
       `net_or_gross` stay until a later release, the new `subject` and `mass_kind`
       are filled alongside), parsers and the LLM extraction schema
