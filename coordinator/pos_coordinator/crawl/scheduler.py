@@ -140,9 +140,12 @@ async def enqueue_urls(
     job_type: str = "fetch_http",
     extra_payload: dict[str, Any] | None = None,
     skip_done_within: timedelta | None = None,
+    url_extras: dict[str, dict[str, Any]] | None = None,
 ) -> EnqueueReport:
     """Queue fetch jobs, once per normalised URL. `skip_done_within` also skips URLs
-    fetched successfully that recently (sitemap cycles, repeated discovery).
+    fetched successfully that recently (sitemap cycles, repeated discovery);
+    `url_extras` adds payload to single URLs (by the URL as given), so one call (one
+    look-up of recent jobs) covers a whole batch.
 
     Sitemaps are once per URL *and source*: what a sitemap leads to depends on the
     source's own patterns, so sources sharing an index (IKEA: one index for every
@@ -170,7 +173,12 @@ async def enqueue_urls(
             {
                 "id": uuid7(),
                 "type": job_type,
-                "payload": {**(extra_payload or {}), "url": url, "source": source},
+                "payload": {
+                    **(extra_payload or {}),
+                    **((url_extras or {}).get(raw) or {}),
+                    "url": url,
+                    "source": source,
+                },
                 "priority": priority,
                 "domain": domain,
                 "dedup_key": key,

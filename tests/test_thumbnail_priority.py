@@ -208,3 +208,30 @@ async def test_backfill_reaches_past_what_it_looked_at_before(admin, sessionmake
     assert r.json()["queued"] == 2  # 3.jpg and 4.jpg, beyond the first pages
     r = await admin.post("/api/admin/thumbnails/backfill", json={"limit": 2})
     assert r.json()["queued"] == 1  # 5.jpg (3 and 4 are queued now, not missing twice)
+
+
+async def test_images_of_a_batch_are_queued_in_one_call(sessionmaker, monkeypatch):
+    """Finished jobs are looked up once per batch, not once per image whose literal
+    address differs from its key; that one keeps its literal address (fetch_url)."""
+    calls = []
+    real = scheduler.enqueue_urls
+
+    async def counting(*a, **kw):
+        calls.append(a[1])
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(scheduler, "enqueue_urls", counting)
+    signed = "https://IMG.shop.example:443/c.jpg?sig=X%2fY"
+    images = ["https://img.shop.example/a.jpg", signed, "https://img.shop.example/b.jpg"]
+    async with sessionmaker() as s:
+        assert await thumbnails.queue_images(s, images, None, 0, 160) == 3
+        payloads = {
+            p["url"]: p
+            for p in (
+                await s.execute(select(Job.payload).where(Job.type == "fetch_image"))
+            ).scalars()
+        }
+    assert len(calls) == 1
+    assert payloads["https://img.shop.example/c.jpg?sig=X%2FY"]["fetch_url"] == signed
+    assert "fetch_url" not in payloads["https://img.shop.example/a.jpg"]
+    assert all(p["px"] == 160 for p in payloads.values())
