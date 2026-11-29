@@ -155,6 +155,7 @@ Every node shows a small read-only page on port 8099 (`http://<node>:8099/`, JSO
 `/status.json`): running or not, connected to the coordinator, jobs, slots, the
 machine's CPUs and RAM, and the last log lines. No secrets and no controls (those stay
 in the panel). `POS_WORKER_STATUS_PORT=0` in the node's environment turns it off.
+The panel's Nodes page links it for nodes seen from a LAN address.
 
 ## The node agent
 
