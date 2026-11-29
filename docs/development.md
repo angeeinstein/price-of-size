@@ -173,7 +173,8 @@ pos-coordinator fx-refresh        # ECB reference rates (also fetched daily)
       within the category (parent's distribution for small ones), hourly
 - [x] LLM review of flagged offers (`validity/review.py`, table `price_review`): a
       rejection takes the offer out of the canonical price; panel: Price checks
-- [ ] Tier 2 (microdata/RDFa)
+- [x] Tier 2: microdata and RDFa (`extract/microdata.py`), converted to JSON-LD objects
+      and read by the JSON-LD tier, when a page has no JSON-LD product
 - [x] Per-site declarative parsers (`pos_shared/extract/site_parser.py`,
       `derive/site_parsers.py`): written by the LLM from pages the LLM tier read,
       checked on held-out pages, active per domain, run in the derive stage on the
@@ -197,8 +198,10 @@ pos-coordinator fx-refresh        # ECB reference rates (also fetched daily)
 
 In this order, because capture is the part that cannot be repeated later:
 
-- [ ] Wider snippet capture: description text, ratings, "was" and unit prices,
-      quantity tiers, shipping, variant selectors, included articles and accessories
+- [x] Wider snippet capture (snippets 4): description text, ratings, "was" and unit
+      prices, quantity tiers, shipping, variant selectors, included articles and
+      accessories (lists found by class or by a heading such as "Lieferumfang"); kept
+      for the size model, not read by the extraction yet
 - [ ] HTML block store: site-wide blocks once per domain, pages byte-exact on read
 - [x] Thumbnails (`crawl/thumbnails.py`, worker `fetch/thumbnails.py`): the page's main
       image (schema.org Product image, else og:image) as a `fetch_image` job under the
