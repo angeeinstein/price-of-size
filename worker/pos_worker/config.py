@@ -7,7 +7,10 @@ owns the machine and the connection decides.
 
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from pos_worker import quiet
 
 
 class WorkerSettings(BaseSettings):
@@ -49,3 +52,19 @@ class WorkerSettings(BaseSettings):
     cgroup_root: Path = Path("/sys/fs/cgroup")
     # Local status page (statuspage.py): read-only, no secrets; 0 = off
     status_port: int = 8099
+    # Quiet hours (quiet.py): no fetch jobs then, e.g. "18:00-23:00" or
+    # "22:30-06:00,12:00-13:00"; in `timezone` (IANA name), else the machine's time.
+    quiet_hours: str | None = None
+    timezone: str | None = None
+
+    @field_validator("quiet_hours")
+    @classmethod
+    def _quiet_hours(cls, v: str | None) -> str | None:
+        quiet.parse(v)  # a typo stops the worker at start instead of being ignored
+        return v
+
+    @field_validator("timezone")
+    @classmethod
+    def _timezone(cls, v: str | None) -> str | None:
+        quiet.zone(v)
+        return v

@@ -1311,6 +1311,7 @@ dependencies = [
     { name = "pos-shared" },
     { name = "pydantic-settings" },
     { name = "tokenizers" },
+    { name = "tzdata" },
     { name = "zstandard" },
 ]
 
@@ -1327,6 +1328,7 @@ requires-dist = [
     { name = "pos-shared", editable = "shared" },
     { name = "pydantic-settings", specifier = ">=2.4" },
     { name = "tokenizers", specifier = ">=0.23.3" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "zstandard", specifier = ">=0.23" },
 ]
 

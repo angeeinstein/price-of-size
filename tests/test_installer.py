@@ -473,3 +473,39 @@ def test_a_repair_keeps_the_database_networks(tmp_path):
     assert "from-hba=10.1.0.0/16,192.168.100.0/24" in r.stdout
     assert "from-conf=10.1.0.0/16,192.168.100.0/24 role=database" in r.stdout
     assert "missing=\n" in r.stdout
+
+
+def test_rewriting_an_env_file_keeps_settings_added_by_hand(tmp_path):
+    """A repair or update rewrites worker.env; lines the installer does not manage
+    (POS_WORKER_QUIET_HOURS, a slot cap, comments) must survive it."""
+    env = tmp_path / "worker.env"
+    env.write_text(
+        "POS_WORKER_NAME=old\n"
+        "# evenings are for streaming\n"
+        "POS_WORKER_QUIET_HOURS=18:00-23:00\n"
+        "\n"
+        "POS_WORKER_CF_ACCESS_CLIENT_ID=gone\n"
+        "POS_WORKER_MAX_HTTP_SLOTS=16"
+    )
+    script = "\n".join(
+        [
+            "set -Eeuo pipefail",
+            _function("write_env"),
+            f"ETC={shlex.quote(str(tmp_path))}",
+            f"F={shlex.quote(str(env))}",
+            'write_env "$F" POS_WORKER_NAME=node-1 POS_WORKER_CF_ACCESS_CLIENT_ID=',
+            'cp "$F" "$F.first"; touch -d @1577836800 "$F"',
+            'write_env "$F" POS_WORKER_NAME=node-1 POS_WORKER_CF_ACCESS_CLIENT_ID=',
+            'stat -c %Y "$F"',
+        ]
+    )
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert env.read_text() == (
+        "POS_WORKER_NAME=node-1\n"
+        "# evenings are for streaming\n"
+        "POS_WORKER_QUIET_HOURS=18:00-23:00\n"
+        "POS_WORKER_MAX_HTTP_SLOTS=16\n"
+    )
+    assert r.stdout.strip() == "1577836800"  # the second run changed nothing
+    assert oct(env.stat().st_mode & 0o777) == "0o600"

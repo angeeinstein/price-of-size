@@ -146,7 +146,8 @@ Next steps:
       jobs return a page's links; products by `product_url_pattern`, nested at most 8)
 - [ ] Browser fetching (Playwright) for pages without data over plain HTTP
 - [x] Node status page (`pos_worker/statuspage.py`, port 8099, read-only, no secrets)
-- [ ] Quiet hours; Raspberry Pi SD-card friendly spool
+- [x] Quiet hours (`POS_WORKER_QUIET_HOURS`, worker/quiet.py)
+- [ ] Raspberry Pi SD-card friendly spool
 
 ### Phase 2: extraction and the derived layer
 

@@ -157,6 +157,24 @@ machine's CPUs and RAM, and the last log lines. No secrets and no controls (thos
 in the panel). `POS_WORKER_STATUS_PORT=0` in the node's environment turns it off.
 The panel's Nodes page links it for nodes seen from a LAN address.
 
+### Local settings of a node: quiet hours and caps
+
+Whoever owns a node's machine and connection decides; these lines in the node's
+`/etc/pos/worker.env` always win over the coordinator:
+
+| Setting | Effect |
+|---|---|
+| `POS_WORKER_QUIET_HOURS=18:00-23:00` | no fetch jobs in these hours (several: `22:30-06:00,12:00-13:00`); running fetches finish, embeddings go on |
+| `POS_WORKER_TIMEZONE=Europe/Vienna` | the zone of the quiet hours (default: the machine's time, UTC in most containers) |
+| `POS_WORKER_MAX_HTTP_SLOTS=16` | at most this many requests at once |
+| `POS_WORKER_EMBED=false` | no embedding jobs on this node |
+
+With the agent, a changed `worker.env` takes effect by itself within a minute (the
+agent recreates the worker); in simple mode run `install.sh` again (Repair).
+`install.sh` keeps lines it does not write itself when it rewrites the file. A typo
+in the quiet hours stops the worker at start with the reason in its log. The status
+page shows the quiet hours and, during them, until when.
+
 ## The node agent
 
 Each coordinator and node runs a small **agent** container with access to the

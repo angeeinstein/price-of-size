@@ -16,6 +16,7 @@ dependencies = [
   "tokenizers>=0.23.3",
   "numpy>=2.5.5",
   "pillow>=11.3",
+  "tzdata>=2024.1",
 ]
 
 [project.scripts]

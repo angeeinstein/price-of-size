@@ -36,6 +36,8 @@ def snapshot(w: "Worker") -> dict[str, Any]:
         "node_id": str(w.identity.node_id) if w.identity.node_id else None,
         "coordinator": w.settings.coordinator_url,
         "state": w.state.value,
+        "quiet_until": w.quiet_until(),
+        "quiet_hours": w.settings.quiet_hours,
         "compatible": w.compatible,
         "uptime_s": round(now - w.started_at),
         "connected": hb is not None and now - hb < 3 * w.heartbeat_interval + 15,
@@ -95,6 +97,8 @@ def render(snap: dict[str, Any]) -> str:
         headline = "coordinator too new or too old for this version"
     elif not snap["connected"]:
         headline = "not connected to the coordinator"
+    elif snap["quiet_until"]:
+        headline = f"quiet hours until {snap['quiet_until']}"
     else:
         headline = snap["state"]
     res, slots = snap["resources"], snap["slots"]
@@ -118,6 +122,7 @@ def render(snap: dict[str, Any]) -> str:
         ("Coordinator", e(snap["coordinator"])),
         ("Last heartbeat", beat),
         ("Up for", _ago(snap["uptime_s"]).removesuffix(" ago")),
+        ("Quiet hours", e(snap["quiet_hours"] or "none (set POS_WORKER_QUIET_HOURS)")),
         ("Jobs", jobs),
         ("Slots", f"{slots['http']} HTTP, {slots['browser']} browser"),
         ("Machine", machine),

@@ -19,7 +19,7 @@ import httpx
 
 from pos_shared import api, exchange, signing
 from pos_shared.version import API_VERSION, __version__, is_compatible
-from pos_worker import cgroup, embed, identity
+from pos_worker import cgroup, embed, identity, quiet
 from pos_worker.client import CoordinatorClient, CoordinatorError, IncompatibleCoordinator
 from pos_worker.config import WorkerSettings
 from pos_worker.fetch import handlers as fetch_handlers  # registers the fetch handlers
@@ -93,6 +93,10 @@ class Worker:
         self.last_heartbeat_ok: float | None = None
         self.last_heartbeat_error: str | None = None
         self.jobs_finished = 0
+        # quiet hours (local control): no fetch jobs then
+        self.quiet_windows = quiet.parse(settings.quiet_hours)
+        self.quiet_tz = quiet.zone(settings.timezone)
+        self._was_quiet = False
         self._stop = asyncio.Event()
         self._capacity_freed = asyncio.Event()
         self._result_ready = asyncio.Event()
@@ -413,8 +417,23 @@ class Worker:
         # the fetch semaphore keeps real concurrent requests at slots.http.
         return max(self.slots.http * JOB_OVERCOMMIT - len(self.active), 0)
 
+    def quiet_until(self) -> str | None:
+        """'HH:MM' while in quiet hours (local time), else None."""
+        if not self.quiet_windows:
+            return None
+        until = quiet.quiet_until(self.quiet_windows, quiet.now_in(self.quiet_tz))
+        if (until is not None) != self._was_quiet:
+            self._was_quiet = until is not None
+            if until is not None:
+                log.info("quiet hours until %s: no fetch jobs", until.strftime("%H:%M"))
+            else:
+                log.info("quiet hours over: fetching again")
+        return until.strftime("%H:%M") if until is not None else None
+
     def _job_types(self) -> list[str]:
         types = [t for t in self.handlers if t != "fetch_browser" or self.slots.browser > 0]
+        if self.quiet_until() is not None:  # running fetches finish; no new ones
+            types = [t for t in types if not t.startswith("fetch_")]
         if not self._can_embed():
             types = [t for t in types if t != "embed"]
         if self.desired.job_types is not None:

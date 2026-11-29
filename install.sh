@@ -425,15 +425,27 @@ agent_image() {  # agent_image NAME
 # themselves: the agent fingerprints each container's full definition and recreates
 # it when the definition changes.
 
+# Lines of other keys (settings added by hand, e.g. POS_WORKER_QUIET_HOURS) and comments
+# are kept after the installer's own; a key it writes empty is removed.
 write_env() {  # write_env FILE KEY=VALUE...   (an unchanged file is left untouched)
   local file=$1; shift
   install -d -m 0700 "$ETC"
   : >"$file.new"
   chmod 0600 "$file.new"
-  local kv
+  local kv line managed=" "
   for kv in "$@"; do
+    managed+="${kv%%=*} "
     if [[ "$kv" == *=?* ]]; then printf '%s\n' "$kv" >>"$file.new"; fi
   done
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -z "${line//[[:space:]]/}" ]] && continue
+      if [[ "$line" == *=* && "$line" != \#* && "$managed" == *" ${line%%=*} "* ]]; then
+        continue
+      fi
+      printf '%s\n' "$line" >>"$file.new"
+    done <"$file"
+  fi
   if [[ -f "$file" ]] && cmp -s "$file" "$file.new"; then
     rm -f "$file.new"
   else
