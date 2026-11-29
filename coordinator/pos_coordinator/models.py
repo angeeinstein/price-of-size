@@ -80,6 +80,8 @@ class Source(Base):
     config: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     status: Mapped[str] = mapped_column(Text, server_default="active")
     created_at: Mapped[datetime] = created()
+    # last discovery (by hand or scheduled): scheduled re-discovery starts from it
+    discovered_at: Mapped[datetime | None] = mapped_column(TS)
 
 
 class DomainState(Base):
@@ -107,7 +109,7 @@ class DomainState(Base):
     robots_next_check_at: Mapped[datetime | None]
     sitemaps: Mapped[list[str] | None] = mapped_column(JSONB)  # advertised in robots.txt
     # sources whose discovery waits for this domain's robots.txt (its Sitemap: lines)
-    pending_discovery: Mapped[list[str] | None] = mapped_column(JSONB)
+    pending_discovery: Mapped[list[Any] | None] = mapped_column(JSONB)  # see discovery.pending
     # Slot schedule for the optional hard cap across all egress groups.
     next_global_slot_at: Mapped[datetime | None]
     pages_fetched: Mapped[int] = mapped_column(BigInteger, server_default="0")

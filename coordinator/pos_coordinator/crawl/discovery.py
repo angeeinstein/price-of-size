@@ -35,7 +35,7 @@ import hashlib
 import json
 import logging
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -45,7 +45,7 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pos_coordinator.crawl import scheduler, urls
-from pos_coordinator.models import DomainState, Job, Source
+from pos_coordinator.models import DomainState, Job, RawFetch, Source
 from pos_coordinator.rawstore import RawStore, StoreUnavailable
 from pos_shared.api import JobOutcome, JobResult
 
@@ -54,6 +54,8 @@ SITEMAP_PRIORITY = 50  # after robots.txt, before pages
 MAX_SITEMAP_DEPTH = 4  # index -> index -> ... -> urlset
 SITEMAP_REFETCH = timedelta(hours=12)  # cycles and repeated indexes
 PAGE_REFETCH = timedelta(hours=20)  # one discovery round re-queues a page once a day
+LISTING = "fetch_listing"
+MAX_LISTING_DEPTH = 8  # category > subcategory > ... > page 2 of a listing
 
 
 class SourceConfigError(ValueError):
@@ -61,7 +63,12 @@ class SourceConfigError(ValueError):
 
 
 def validate_config(config: dict[str, Any]) -> dict[str, Any]:
-    for key in ("product_url_pattern", "sitemap_url_pattern", "sample_key_pattern"):
+    for key in (
+        "product_url_pattern",
+        "sitemap_url_pattern",
+        "sample_key_pattern",
+        "listing_url_pattern",
+    ):
         pattern = config.get(key)
         if pattern is None:
             continue
@@ -71,7 +78,7 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             re.compile(pattern)
         except re.error as e:
             raise SourceConfigError(f"{key}: {e}") from e
-    for key in ("sitemaps", "domains", "seeds", "allow_domains"):
+    for key in ("sitemaps", "domains", "seeds", "allow_domains", "listings"):
         value = config.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise SourceConfigError(f"{key} must be a list of strings")
@@ -121,10 +128,17 @@ def _domain_sitemaps(
     return named or [_base_url(cfg, domain) + "sitemap.xml"]
 
 
-async def discover(session: AsyncSession, source: Source) -> dict[str, int]:
+async def discover(
+    session: AsyncSession, source: Source, *, new_only: bool = False
+) -> dict[str, int]:
     """Queue the entry points of a source: its sitemaps (explicit and from robots.txt)
     and its seed pages. Domains whose robots.txt is not known yet get it fetched first;
-    their sitemaps are queued when it arrives (`resume`)."""
+    their sitemaps are queued when it arrives (`resume`).
+
+    `new_only` (scheduled re-discovery): the sitemaps queue only pages never fetched,
+    so a weekly round finds new products instead of re-crawling the shop; old pages
+    come back through the re-fetch sample (crawl/revisit.py)."""
+    source.discovered_at = datetime.now(UTC)
     cfg = source.config or {}
     allowed = {d.lower() for d in cfg.get("allow_domains", [])}
     sitemap_urls = list(cfg.get("sitemaps", []))
@@ -138,7 +152,7 @@ async def discover(session: AsyncSession, source: Source) -> dict[str, int]:
         if ds is None:
             continue
         if ds.robots_status in (None, "unreachable"):
-            ds.pending_discovery = sorted({*(ds.pending_discovery or []), source.name})
+            ds.pending_discovery = add_pending(ds.pending_discovery, source.name, new_only)
             # also after an earlier robots job ran out of attempts (dedup: at most one)
             await scheduler.ensure_robots_job(
                 session, domain, _base_url(cfg, domain) + "robots.txt"
@@ -152,20 +166,78 @@ async def discover(session: AsyncSession, source: Source) -> dict[str, int]:
         source.name,
         SITEMAP_PRIORITY,
         job_type="fetch_sitemap",
+        extra_payload={"new_only": True} if new_only else None,
         skip_done_within=SITEMAP_REFETCH,
     )
-    p = await scheduler.enqueue_urls(
-        session, list(cfg.get("seeds", [])), source.name, int(cfg.get("priority", 0))
+    # category and listing pages, for shops without a sitemap: their links are followed
+    listings = await scheduler.enqueue_urls(
+        session,
+        list(cfg.get("listings", [])),
+        source.name,
+        SITEMAP_PRIORITY,
+        job_type=LISTING,
+        extra_payload={"depth": 0, **({"new_only": True} if new_only else {})},
+        skip_done_within=SITEMAP_REFETCH,
     )
-    return {"sitemaps": s.queued, "seeds": p.queued, "waiting_for_robots": waiting}
+    seeds = list(cfg.get("seeds", []))
+    if new_only:
+        seeds = await _unfetched(session, seeds)
+    p = await scheduler.enqueue_urls(session, seeds, source.name, int(cfg.get("priority", 0)))
+    return {
+        "sitemaps": s.queued,
+        "listings": listings.queued,
+        "seeds": p.queued,
+        "waiting_for_robots": waiting,
+    }
 
 
-async def resume(session: AsyncSession, domain: str, source_names: list[str]) -> None:
-    """robots.txt of `domain` arrived: queue its sitemaps for the sources waiting on it."""
+async def _unfetched(session: AsyncSession, pages: list[str]) -> list[str]:
+    """The pages without a fetch in the raw layer (by normalised URL)."""
+    by_key = {n: u for u in pages if (n := _normalized(u))}
+    known: set[str] = set()
+    keys = list(by_key)
+    for i in range(0, len(keys), 5000):
+        part = keys[i : i + 5000]
+        known |= set(
+            (
+                await session.execute(
+                    select(RawFetch.url).where(RawFetch.url.in_(part), RawFetch.mode == "http")
+                )
+            ).scalars()
+        )
+    return [u for n, u in by_key.items() if n not in known]
+
+
+def pending(entries: list | None) -> dict[str, bool]:
+    """`domain_state.pending_discovery`: source name -> new pages only. An entry is a
+    name (a full discovery; rows from before scheduled re-discovery) or
+    {"source": name, "new_only": true}."""
+    out: dict[str, bool] = {}
+    for e in entries or []:
+        if isinstance(e, str):
+            name, new_only = e, False
+        elif isinstance(e, dict):
+            name, new_only = e.get("source"), bool(e.get("new_only"))
+        else:
+            continue
+        if isinstance(name, str) and name:
+            out[name] = out.get(name, True) and new_only  # a full one wins
+    return out
+
+
+def add_pending(entries: list | None, name: str, new_only: bool) -> list:
+    waiting = pending(entries)
+    waiting[name] = waiting.get(name, True) and new_only
+    return [{"source": n, "new_only": True} if no else n for n, no in sorted(waiting.items())]
+
+
+async def resume(session: AsyncSession, domain: str, entries: list) -> None:
+    """robots.txt of `domain` arrived: queue its sitemaps for the sources waiting on it
+    (`entries` as in `domain_state.pending_discovery`)."""
     ds = await session.get(DomainState, domain)
     if ds is None:
         return
-    for name in source_names:
+    for name, new_only in pending(entries).items():
         source = (
             await session.execute(select(Source).where(Source.name == name))
         ).scalar_one_or_none()
@@ -179,6 +251,7 @@ async def resume(session: AsyncSession, domain: str, source_names: list[str]) ->
             name,
             SITEMAP_PRIORITY,
             job_type="fetch_sitemap",
+            extra_payload={"new_only": True} if new_only else None,
             skip_done_within=SITEMAP_REFETCH,
         )
 
@@ -193,7 +266,8 @@ async def process_results(
     sources: dict[str, Source | None] = {}
     for r in results:
         job = applied.get(r.job_id)
-        if job is None or job.type != "fetch_sitemap" or r.outcome != JobOutcome.done:
+        followed = ("fetch_sitemap", LISTING)
+        if job is None or job.type not in followed or r.outcome != JobOutcome.done:
             continue
         sha = (r.output or {}).get("evidence_sha256")
         if not sha or not store.exists("snippets", sha):
@@ -230,12 +304,16 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
 
     depth = int(job.payload.get("depth") or 0) + 1
     me = _normalized(job.payload["url"])
+    if job.type == LISTING:
+        await _follow_listing(session, job, evidence, cfg, name, same_site, depth, me)
+        return
     wanted = re.compile(cfg["sitemap_url_pattern"]) if cfg.get("sitemap_url_pattern") else None
     children = [
         u
         for u in evidence.get("sitemaps", [])
         if same_site(u) and _normalized(u) != me and (wanted is None or wanted.search(u))
     ]
+    new_only = bool(job.payload.get("new_only"))
     if children and depth <= MAX_SITEMAP_DEPTH:
         await scheduler.enqueue_urls(
             session,
@@ -243,7 +321,7 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
             name,
             SITEMAP_PRIORITY,
             job_type="fetch_sitemap",
-            extra_payload={"depth": depth},
+            extra_payload={"depth": depth, **({"new_only": True} if new_only else {})},
             skip_done_within=SITEMAP_REFETCH,
         )
     elif children:
@@ -259,12 +337,57 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
         and (pattern is None or pattern.search(e["loc"]))
         and in_sample(e["loc"], share, key_pattern)
     ]
+    if pages and new_only:
+        pages = await _unfetched(session, pages)
     if pages:
         report = await scheduler.enqueue_urls(
             session, pages, name, int(cfg.get("priority", 0)), skip_done_within=PAGE_REFETCH
         )
         log.info(
             "sitemap %s: %d pages queued (%d known)",
+            job.payload["url"],
+            report.queued,
+            report.duplicates,
+        )
+
+
+async def _follow_listing(
+    session: AsyncSession, job: Job, evidence: dict, cfg: dict, name, same_site, depth, me
+) -> None:
+    """A category or listing page: its links to products are queued as pages, its links
+    to more listings (subcategories, the next page: `listing_url_pattern`) as listings,
+    nested at most MAX_LISTING_DEPTH deep and each at most once per SITEMAP_REFETCH."""
+    links = [u for u in evidence.get("links", []) if same_site(u) and _normalized(u) != me]
+    product = re.compile(cfg["product_url_pattern"]) if cfg.get("product_url_pattern") else None
+    more = re.compile(cfg["listing_url_pattern"]) if cfg.get("listing_url_pattern") else None
+    share = cfg.get("sample_share")
+    key_pattern = re.compile(cfg["sample_key_pattern"]) if cfg.get("sample_key_pattern") else None
+    new_only = bool(job.payload.get("new_only"))
+    # without a product pattern a listing cannot tell products from other links
+    pages = [
+        u
+        for u in links
+        if product is not None and product.search(u) and in_sample(u, share, key_pattern)
+    ]
+    listings = [u for u in links if more is not None and more.search(u) and u not in pages]
+    if listings and depth <= MAX_LISTING_DEPTH:
+        await scheduler.enqueue_urls(
+            session,
+            listings,
+            name,
+            SITEMAP_PRIORITY,
+            job_type=LISTING,
+            extra_payload={"depth": depth, **({"new_only": True} if new_only else {})},
+            skip_done_within=SITEMAP_REFETCH,
+        )
+    if pages and new_only:
+        pages = await _unfetched(session, pages)
+    if pages:
+        report = await scheduler.enqueue_urls(
+            session, pages, name, int(cfg.get("priority", 0)), skip_done_within=PAGE_REFETCH
+        )
+        log.info(
+            "listing %s: %d pages queued (%d known)",
             job.payload["url"],
             report.queued,
             report.duplicates,
@@ -305,7 +428,7 @@ async def retry_pending_robots(session: AsyncSession) -> int:
     for ds in due:
         source = (
             await session.execute(
-                select(Source).where(Source.name.in_(ds.pending_discovery or [])).limit(1)
+                select(Source).where(Source.name.in_(list(pending(ds.pending_discovery)))).limit(1)
             )
         ).scalar_one_or_none()
         base = _base_url((source.config or {}) if source else {}, ds.domain)

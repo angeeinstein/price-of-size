@@ -60,6 +60,11 @@ function NodeDetail({ node, releases }: { node: NodeRow; releases: ReleaseRow[] 
           <div className="text-xs text-muted">Network</div>
           <div>egress {node.egress_ip ?? "—"}</div>
           <div>group {node.egress_group ?? "—"}</div>
+          {isPrivateIPv4(node.egress_ip) && (
+            <a className="text-accent hover:underline" href={`http://${node.egress_ip}:8099/`} target="_blank" rel="noreferrer">
+              node status page ↗
+            </a>
+          )}
         </div>
       </div>
       {admin && !node.revoked_at && (
@@ -121,6 +126,15 @@ function EnrollmentCode() {
       <Button onClick={create}>Add node</Button>
     </div>
   );
+}
+
+/** A node seen from a LAN address can be reached there: its local status page
+ *  (port 8099 by default) is linked. Public addresses are NAT routers, not the node. */
+function isPrivateIPv4(ip: string | null | undefined) {
+  const m = ip?.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
 export function NodesPage() {

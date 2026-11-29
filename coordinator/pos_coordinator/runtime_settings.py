@@ -34,6 +34,9 @@ DEFAULTS: dict[str, Any] = {
     "capture_thumbnails": True,  # one small colour image per product page
     "thumbnail_px": 256,  # long side
     "thumbnail_share": 1.0,  # part of the products that get one (by a hash of the page)
+    "rediscover_interval_days": 7,  # new products of discovered sources; 0 = off
+    "refetch_share": 0.05,  # products fetched again for price history; 0 = off
+    "refetch_interval_days": 90,
     "html_keep_sample_fraction": 0.02,  # ...and a random sample of all others
     # Identifies the crawler honestly; robots.txt rules for this product token apply.
     "user_agent": "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1)",
@@ -138,6 +141,9 @@ VALIDATORS: dict[str, Any] = {
     "capture_thumbnails": lambda v: isinstance(v, bool),
     "thumbnail_px": _int_in(32, 1024),
     "thumbnail_share": _number_in(0, 1),
+    "rediscover_interval_days": _int_in(0, 365),
+    "refetch_share": _number_in(0, 1),
+    "refetch_interval_days": _int_in(1, 3650),
     "postgres_disk_budget_gb": _number_in(1),
     "coordinator.run_worker": lambda v: isinstance(v, bool),
     "heartbeat_interval_s": _number_in(2, 600),

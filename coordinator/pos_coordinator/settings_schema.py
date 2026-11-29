@@ -363,6 +363,38 @@ GROUPS: list[dict[str, Any]] = [
                 step=0.05,
             ),
             _f(
+                "rediscover_interval_days",
+                "Look for new products every",
+                "Sources discovered before are discovered again after this many days, for "
+                "pages never fetched (new products). Known pages are not fetched again "
+                "here; that is the re-fetch sample. 0 = off.",
+                "int",
+                min=0,
+                max=365,
+                unit="days",
+            ),
+            _f(
+                "refetch_share",
+                "Re-fetch a share of products",
+                "This part of the products (the same ones every time) is fetched again "
+                "when its page is older than the interval below: price, rating and "
+                "availability history, which cannot be fetched later. 0 = off.",
+                "number",
+                min=0,
+                max=1,
+                step=0.01,
+            ),
+            _f(
+                "refetch_interval_days",
+                "Re-fetch after",
+                "Age of a sampled product's page before it is fetched again. Re-fetches "
+                "queue below new pages.",
+                "int",
+                min=1,
+                max=3650,
+                unit="days",
+            ),
+            _f(
                 "html_keep_first_pages",
                 "Always archive the first pages",
                 "Full HTML of the first pages of every domain is kept even above the "

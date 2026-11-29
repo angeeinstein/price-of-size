@@ -300,6 +300,7 @@ async def test_discovery_through_sitemaps(app, admin, sessionmaker, shop, tmp_pa
     # the sitemap it advertises by itself, without a second click.
     assert (await admin.post("/api/admin/sources/fake-shop/discover")).json() == {
         "sitemaps": 0,
+        "listings": 0,
         "seeds": 1,
         "waiting_for_robots": 1,
     }

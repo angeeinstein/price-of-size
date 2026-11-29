@@ -149,6 +149,32 @@ grouped by its public address instead; keep the nodes of one site on one path.
 A node's group is recomputed at every heartbeat, so a change of these rules
 reaches nodes enrolled before it.
 
+### A node's own status page
+
+Every node shows a small read-only page on port 8099 (`http://<node>:8099/`, JSON at
+`/status.json`): running or not, connected to the coordinator, jobs, slots, the
+machine's CPUs and RAM, and the last log lines. No secrets and no controls (those stay
+in the panel). `POS_WORKER_STATUS_PORT=0` in the node's environment turns it off.
+The panel's Nodes page links it for nodes seen from a LAN address.
+
+### Local settings of a node: quiet hours and caps
+
+Whoever owns a node's machine and connection decides; these lines in the node's
+`/etc/pos/worker.env` always win over the coordinator:
+
+| Setting | Effect |
+|---|---|
+| `POS_WORKER_QUIET_HOURS=18:00-23:00` | no fetch jobs in these hours (several: `22:30-06:00,12:00-13:00`); running fetches finish, embeddings go on |
+| `POS_WORKER_TIMEZONE=Europe/Vienna` | the zone of the quiet hours (default: the machine's time, UTC in most containers) |
+| `POS_WORKER_MAX_HTTP_SLOTS=16` | at most this many requests at once |
+| `POS_WORKER_EMBED=false` | no embedding jobs on this node |
+
+With the agent, a changed `worker.env` takes effect by itself within a minute (the
+agent recreates the worker); in simple mode run `install.sh` again (Repair).
+`install.sh` keeps lines it does not write itself when it rewrites the file. A typo
+in the quiet hours stops the worker at start with the reason in its log. The status
+page shows the quiet hours and, during them, until when.
+
 ## The node agent
 
 Each coordinator and node runs a small **agent** container with access to the
@@ -318,6 +344,11 @@ index lists about 1,500 sitemaps for every country and catalogue, each up to 50 
 Before adding a shop, `deploy/tools/probe_site.py <host>…` shows its robots.txt,
 sitemaps and whether product pages carry structured data over plain HTTP.
 
+A shop without a sitemap is discovered from its category pages: `listings` are the
+entry pages, links matching `product_url_pattern` are fetched as products, and links
+matching `listing_url_pattern` (subcategories, the next page) as more category pages,
+nested at most 8 deep, each at most once in 12 hours.
+
 A shop that cannot be crawled for now is added with status **deferred** and the
 reason in its config, so the analysis knows which shops are missing and why, and a
 later stage can retry it with the method named:
@@ -368,6 +399,26 @@ curl -X POST https://pos.example.org/api/admin/sources/import -H "Authorization:
     {"name": "rei", "status": "deferred", "config": {"domains": ["www.rei.com"],
      "deferred": {"reason": "bot_block", "retry_with": "permission"}}}]}'
 ```
+
+### HTML archive: site-wide blocks once
+
+Pages of a shop repeat large blocks byte for byte (navigation catalogues, stylesheets,
+icon sprites, header, footer). A node stores such a block once (raw kind `html_block`)
+from the second page of the domain on, and the page as a small skeleton referring to
+it; blocks unique to one page stay inline. Reading a page (`RawStore.read_html`) joins
+the skeleton with its blocks and checks the page's hash, so the archive gives every
+page back byte for byte. On IKEA a page takes about 54 KB instead of 114 KB. The HTML
+quota counts pages and blocks together.
+
+### Coming back: new products and price history
+
+* **Re-discovery** (`rediscover_interval_days`, default 7, 0 = off): sources discovered
+  before are discovered again, for pages never fetched; known pages are not re-crawled.
+  A source counts as discovered from its first Discover (by hand, import or here).
+* **Re-fetch sample** (`refetch_share`, default 0.05; `refetch_interval_days`, 90): a fixed
+  share of the products, by a hash of the page, is fetched again when its page is older
+  than the interval. That is the price, rating and availability history, which cannot
+  be fetched later. Re-fetches queue below new pages, at most 20,000 an hour.
 
 ### Thumbnails
 
