@@ -592,6 +592,8 @@ async def _lease_domain(
             extra["unblocked_at"] = ds.unblocked_at.timestamp()
         if job.type == "fetch_http":
             extra["keep_html"] = _keep_html(ds, cfg)
+            # this coordinator reads pages stored as skeleton + site-wide blocks
+            extra["html_blocks"] = True
         out.append(Handout(job=job, delay_s=delay, extra=extra))
 
     eg.next_slot_at = t_group

@@ -23,7 +23,6 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import zstandard
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -113,7 +112,7 @@ async def active(session: AsyncSession) -> dict[str, tuple[Parser, site_parser.S
 def _html(store: RawStore, sha: str | None) -> bytes | None:
     if not sha or not store.exists("html", sha):
         return None
-    return zstandard.ZstdDecompressor().decompress(store.get("html", sha))
+    return store.read_html(sha)  # joined with its site-wide blocks if stored as a skeleton
 
 
 def version_of(p: Parser) -> str:

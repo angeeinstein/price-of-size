@@ -10,13 +10,14 @@ import asyncio
 import contextlib
 import hashlib
 import json
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
 import zstandard
 
-from pos_shared import api
+from pos_shared import api, htmlblocks
 from pos_shared.ids import uuid7
 from pos_shared.version import __version__
 from pos_worker.fetch import blocks, breaker, http, sitemaps, snippets, thumbnails
@@ -123,6 +124,69 @@ async def _store(ctx: JobContext, kind: str, data: bytes, compress: bool = True)
     sha = hashlib.sha256(blob).hexdigest()
     await ctx.upload_raw(kind, sha, blob)
     return sha
+
+
+class _SeenBlocks:
+    """Site-wide blocks this worker has met, per domain: a block goes to the block
+    store from its second page on (the first page keeps it inline), so blocks unique
+    to one page never become separate objects. Bounded (least recently used)."""
+
+    def __init__(self, size: int = 20_000):
+        self.size = size
+        self._seen: OrderedDict[tuple[str, str], str | None] = OrderedDict()
+
+    def stored_key(self, domain: str, digest: str) -> tuple[bool, str | None]:
+        """(seen before?, its block-store key if already stored)."""
+        k = (domain, digest)
+        if k in self._seen:
+            self._seen.move_to_end(k)
+            return True, self._seen[k]
+        self._seen[k] = None
+        if len(self._seen) > self.size:
+            self._seen.popitem(last=False)
+        return False, None
+
+    def remember(self, domain: str, digest: str, key: str) -> None:
+        self._seen[(domain, digest)] = key
+
+
+_BLOCKS = _SeenBlocks()
+
+
+async def _store_html(ctx: JobContext, domain: str, body: bytes) -> str:
+    """The page as a skeleton with its site-wide blocks stored apart (once per block),
+    or plain when it has none worth it. The skeleton is joined back and compared
+    before it is stored: a page is never kept in a form that cannot give it back."""
+    parts, kept = [], {}
+    for part in htmlblocks.split(body):
+        if isinstance(part, bytes):
+            if parts and isinstance(parts[-1], bytes):
+                parts[-1] += part
+            else:
+                parts.append(part)
+            continue
+        block = part[0]
+        digest = hashlib.sha256(block).hexdigest()
+        seen, key = _BLOCKS.stored_key(domain, digest)
+        if not seen:  # first time on this domain: inline
+            if parts and isinstance(parts[-1], bytes):
+                parts[-1] += block
+            else:
+                parts.append(block)
+            continue
+        if key is None:
+            key = await _store(ctx, "html_block", block)
+            _BLOCKS.remember(domain, digest, key)
+        kept[key] = block
+        parts.append(key)
+    if not kept:
+        return await _store(ctx, "html", body)
+    skel = htmlblocks.skeleton(body, parts)
+    try:
+        htmlblocks.join(skel, kept.__getitem__)  # compares the hash of the result
+    except (htmlblocks.BrokenSkeleton, KeyError):
+        return await _store(ctx, "html", body)
+    return await _store(ctx, "html", skel)
 
 
 def _request(job: api.LeasedJob, res: http.Response) -> dict[str, Any]:
@@ -307,7 +371,12 @@ async def fetch_http(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
         or not snip.get("has_structured_data")
         or verdict.kind == "blocked"
     )
-    html_sha = await _store(ctx, "html", res.body) if keep and res.body else None
+    html_sha = None
+    if keep and res.body:
+        if job.payload.get("html_blocks"):
+            html_sha = await _store_html(ctx, urlsplit(url).hostname or "", res.body)
+        else:
+            html_sha = await _store(ctx, "html", res.body)
 
     fetch = api.FetchRecord(
         id=uuid7(),

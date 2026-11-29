@@ -202,7 +202,10 @@ In this order, because capture is the part that cannot be repeated later:
       prices, quantity tiers, shipping, variant selectors, included articles and
       accessories (lists found by class or by a heading such as "Lieferumfang"); kept
       for the size model, not read by the extraction yet
-- [ ] HTML block store: site-wide blocks once per domain, pages byte-exact on read
+- [x] HTML block store (`pos_shared/htmlblocks.py`): a page as skeleton + site-wide
+      blocks (scripts, styles, SVG, header, nav, footer of 2 KB+), a block stored from its
+      second page on a worker's domain; `RawStore.read_html` joins and checks the hash.
+      IKEA: 114 KB to 54 KB per page plus the shared blocks once
 - [x] Thumbnails (`crawl/thumbnails.py`, worker `fetch/thumbnails.py`): the page's main
       image (schema.org Product image, else og:image) as a `fetch_image` job under the
       image host's robots.txt and rate; a WebP of `thumbnail_px` (256) in raw kind

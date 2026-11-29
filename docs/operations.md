@@ -369,6 +369,16 @@ curl -X POST https://pos.example.org/api/admin/sources/import -H "Authorization:
      "deferred": {"reason": "bot_block", "retry_with": "permission"}}}]}'
 ```
 
+### HTML archive: site-wide blocks once
+
+Pages of a shop repeat large blocks byte for byte (navigation catalogues, stylesheets,
+icon sprites, header, footer). A node stores such a block once (raw kind `html_block`)
+from the second page of the domain on, and the page as a small skeleton referring to
+it; blocks unique to one page stay inline. Reading a page (`RawStore.read_html`) joins
+the skeleton with its blocks and checks the page's hash, so the archive gives every
+page back byte for byte. On IKEA a page takes about 54 KB instead of 114 KB. The HTML
+quota counts pages and blocks together.
+
 ### Coming back: new products and price history
 
 * **Re-discovery** (`rediscover_interval_days`, default 7, 0 = off): sources discovered
