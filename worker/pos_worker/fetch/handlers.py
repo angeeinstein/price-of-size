@@ -558,7 +558,10 @@ def listing_links(text: str, base: str) -> tuple[list[str], bool]:
         doc = lxml_html.fromstring(text)
     except (etree.ParserError, ValueError):
         return [], False
-    base = next(iter(doc.xpath("//base/@href")), None) or base
+    declared = next(iter(doc.xpath("//base/@href")), "").strip()
+    if declared:  # <base href="/"> is relative too: resolved against the page itself
+        with contextlib.suppress(ValueError):
+            base = urljoin(base, declared)
     out: dict[str, None] = {}
     for href in doc.xpath("//a/@href | //link[@rel='next']/@href"):
         href = href.strip()

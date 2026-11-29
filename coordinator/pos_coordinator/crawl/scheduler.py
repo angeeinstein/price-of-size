@@ -156,7 +156,7 @@ async def enqueue_urls(
             report.invalid.append(raw)
             continue
         key = urls.dedup_key(url)
-        if job_type == "fetch_sitemap":
+        if job_type in ("fetch_sitemap", "fetch_listing"):  # followed by the source's rules
             key = f"{job_type}:{source or ''}:{key}"
         elif job_type != "fetch_http":  # e.g. an image and a page at the same URL
             key = f"{job_type}:{key}"

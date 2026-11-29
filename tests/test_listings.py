@@ -34,6 +34,28 @@ def test_the_worker_returns_the_links_of_a_listing():
     assert listing_links("", SHOP) == ([], False)
 
 
+def test_a_relative_base_is_resolved_against_the_page():
+    """Codex: <base href="/"> must not turn every link into a bare path."""
+    page = '<html><head><base href="/"></head><body><a href="p/regal-1-123">R</a></body></html>'
+    assert listing_links(page, f"{SHOP}/c/regale/") == ([f"{SHOP}/p/regal-1-123"], False)
+    other = '<base href="https://cdn.shop.example/de/"><a href="p/x">x</a>'
+    assert listing_links(other, SHOP) == (["https://cdn.shop.example/de/p/x"], False)
+
+
+async def test_two_sources_sharing_a_category_page_each_follow_it(sessionmaker):
+    """Codex: the listing job carries its source's patterns, so it is one per source."""
+    async with sessionmaker() as s:
+        for name in ("a", "b"):
+            src = Source(name=name, type="scraper", config={"listings": [f"{SHOP}/c/regale"]})
+            s.add(src)
+            await s.flush()
+            assert (await discovery.discover(s, src))["listings"] == 1
+        sources = (
+            await s.execute(select(Job.payload["source"].astext).where(Job.type == "fetch_listing"))
+        ).scalars()
+        assert sorted(sources) == ["a", "b"]
+
+
 async def test_listings_lead_to_products_and_more_listings(sessionmaker):
     config = discovery.validate_config(
         {
