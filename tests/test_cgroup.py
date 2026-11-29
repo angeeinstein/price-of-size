@@ -100,6 +100,9 @@ def test_live_limits_beat_the_install_time_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(cgroup, "_usable_cpus", lambda: (4.0, True))
     lim = cgroup.read_limits(root, cpu_cap=2, mem_cap=2 * GiB)
     assert lim.cpu == 4 and lim.mem_limit == 2 * GiB
+    # ... and over the agent's count, which dockerd took at its start (before a resize)
+    lim = cgroup.read_limits(root, cpu_cap=4, machine={"cpus": 2, "mem_bytes": 4 * GiB})
+    assert lim.cpu == 4 and cgroup.compute_slots(lim).http == 32
     # a container quota still wins over everything
     root = _v2(tmp_path / "cg2", cpu_max="150000 100000")
     lim = cgroup.read_limits(root, machine={"cpus": 4, "mem_bytes": 4 * GiB})

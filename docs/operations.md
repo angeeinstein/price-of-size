@@ -19,9 +19,12 @@ limits sit on the LXC's own cgroup). The worker therefore takes the machine's si
 from what can see it, re-read every 30 seconds, so **resizing a node's LXC takes
 effect by itself** (HTTP slots: 8 per core):
 
-* the node agent asks the Docker daemon, which runs in the LXC and sees its CPUs and
-  RAM, and passes them on (`machine.json` in the exchange volume);
-* the CPU set the worker may run on: Proxmox gives an LXC its `cores` that way;
+* CPUs: the CPU set the worker may run on, which is how Proxmox gives an LXC its
+  `cores`; else the Docker daemon's count, passed on by the node agent (the daemon
+  takes it at its start, so after a resize without a CPU set it lags until dockerd
+  restarts);
+* RAM: the node agent asks the Docker daemon, which runs in the LXC and sees its RAM
+  on every call, and passes it on (`machine.json` in the exchange volume);
 * only when neither is known (a worker run without the agent): the CPUs and RAM the
   installer saw (`POS_WORKER_CPU_LIMIT`, `POS_WORKER_MEMORY_LIMIT_MB`).
 

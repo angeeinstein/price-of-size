@@ -83,17 +83,21 @@ def read_limits(
     """The container's own limits, capped by the machine's where the container cannot
     see those (Docker inside an LXC). The machine's, most current first:
 
-    * `machine`: the node agent's report of what the Docker daemon sees ({"cpus",
-      "mem_bytes"}), re-read every round, so resizing the LXC takes effect by itself;
-    * the CPU set this process may use (Proxmox `cores`), also live;
+    * CPUs: the CPU set this process may use (Proxmox `cores`), live; else the node
+      agent's report of the Docker daemon's count (`machine["cpus"]`, which the daemon
+      reads once at its start, so it can lag a resize until dockerd restarts);
+    * RAM: the agent's report (`machine["mem_bytes"]`, read by the daemon on every
+      call, so resizing the LXC takes effect by itself);
     * `cpu_cap` / `mem_cap` (bytes): what install.sh saw when it ran, only when
       nothing live is known (a worker without an agent).
     """
     host_cpus, restricted = _usable_cpus()
     live_cpus = _positive(machine, "cpus")
     live_mem = _positive(machine, "mem_bytes")
-    if live_cpus is not None or restricted:
-        cpu_cap = live_cpus  # a stale install-time value must not undercut a live one
+    if restricted:
+        cpu_cap = None  # the CPU set is current; older counts must not undercut it
+    elif live_cpus is not None:
+        cpu_cap = live_cpus
     if live_mem is not None:
         mem_cap = int(live_mem)
     cpu = host_cpus
