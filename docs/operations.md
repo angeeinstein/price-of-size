@@ -15,12 +15,20 @@ How to install, update and run The Price of Size. Everything is driven by
 LXCs running Docker need the **nesting** feature (Proxmox: Options → Features → nesting).
 
 Inside an LXC, Docker containers see the host's CPUs and RAM, not the LXC's (its
-limits sit on the LXC's own cgroup). The installer therefore writes the machine's
-CPUs and RAM, as it sees them, into the worker's environment
-(`POS_WORKER_CPU_LIMIT`, `POS_WORKER_MEMORY_LIMIT_MB`), and the worker sizes its
-concurrency by the smaller of those and its container's own limits. After
-resizing a node's LXC, run the installer on it again (it keeps its settings) so
-the worker picks up the new size.
+limits sit on the LXC's own cgroup). The worker therefore takes the machine's size
+from what can see it, re-read every 30 seconds, so **resizing a node's LXC takes
+effect by itself** (HTTP slots: 8 per core):
+
+* CPUs: the CPU set the worker may run on, which is how Proxmox gives an LXC its
+  `cores`; else the Docker daemon's count, passed on by the node agent (the daemon
+  takes it at its start, so after a resize without a CPU set it lags until dockerd
+  restarts);
+* RAM: the node agent asks the Docker daemon, which runs in the LXC and sees its RAM
+  on every call, and passes it on (`machine.json` in the exchange volume);
+* only when neither is known (a worker run without the agent): the CPUs and RAM the
+  installer saw (`POS_WORKER_CPU_LIMIT`, `POS_WORKER_MEMORY_LIMIT_MB`).
+
+Limits of the worker's own container always apply on top.
 
 ## Installing
 

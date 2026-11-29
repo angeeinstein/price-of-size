@@ -95,6 +95,11 @@ class Docker:
                 if "error" in msg or "errorDetail" in msg:
                     raise DockerError(500, msg.get("error") or str(msg["errorDetail"]))
 
+    async def info(self) -> dict[str, Any]:
+        r = await self._http.get("/info")
+        self._check(r)
+        return r.json()
+
     async def image_exists(self, ref: str) -> bool:
         r = await self._http.get(f"/images/{quote(ref, safe='')}/json")
         if r.status_code == 404:

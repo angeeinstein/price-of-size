@@ -10,6 +10,7 @@ Bump SNIPPETS_VERSION whenever what is captured changes.
 
 import json
 import re
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -274,8 +275,12 @@ MAX_STATE_NODES = 40
 MAX_STATE_NODE_CHARS = 3_000
 
 
+@lru_cache(maxsize=65536)
 def _norm_key(k: str) -> str:
-    return re.sub(r"[^a-z]", "", k.lower())
+    return _NOT_LETTER.sub("", k.lower())
+
+
+_NOT_LETTER = re.compile(r"[^a-z]")
 
 
 def _compact(node: dict) -> dict:
@@ -313,11 +318,14 @@ ID_KEYS = {
 }  # fmt: skip
 
 
+_OWNER_KEYS = ID_KEYS | {"id", "name", "title"}
+
+
 def _owner_ids(obj: dict) -> dict[str, str]:
     ids = {}
     for k, v in obj.items():
         nk = _norm_key(k)
-        if nk in ID_KEYS | {"id", "name", "title"} and isinstance(v, str | int) and v != "":
+        if nk in _OWNER_KEYS and isinstance(v, str | int) and v != "":
             ids[nk] = str(v)[:120]
     if ids.keys() & ID_KEYS or ("id" in ids and ids.keys() & {"name", "title"}):
         return ids
@@ -328,13 +336,24 @@ def _inside_package(path: str, owner) -> bool:
     """A box with its own item number belongs to the product around it, not to itself
     (a product with SKU A shipped in two numbered boxes is one product)."""
     below = path[len(owner["path"]) :] if owner else path
-    return any(is_package_segment(seg) for seg in re.split(r"[.\[\]]+", below) if seg)
+    return any(is_package_segment(seg) for seg in _PATH_SPLIT.split(below) if seg)
+
+
+_PATH_SPLIT = re.compile(r"[.\[\]]+")
+_LIST_ENTRY = re.compile(r"([^.\[\]]+)\[\d+\]$")
 
 
 def _box_entry(path: str) -> bool:
     """An entry of a list of boxes ("product.packages[2]")."""
-    m = re.search(r"([^.\[\]]+)\[\d+\]$", path)
+    if not path.endswith("]"):  # cheap: most objects are not list entries
+        return False
+    m = _LIST_ENTRY.search(path)
     return bool(m and is_box_list_segment(m.group(1)))
+
+
+@lru_cache(maxsize=65536)
+def _media_key(key: str) -> bool:
+    return bool(MEDIA_HINT.search(key))
 
 
 def _state_nodes(obj, path: str, found: list, meta: dict, depth: int = 0, owner=None) -> None:
@@ -373,7 +392,7 @@ def _state_nodes(obj, path: str, found: list, meta: dict, depth: int = 0, owner=
             else:
                 found.append({"path": path, "node": node, **({"owner": owner} if owner else {})})
         for k, v in obj.items():
-            if isinstance(v, dict | list) and not MEDIA_HINT.search(str(k)):
+            if isinstance(v, dict | list) and not _media_key(str(k)):
                 _state_nodes(v, f"{path}.{k}" if path else str(k), found, meta, depth + 1, owner)
     elif isinstance(obj, list):
         # No cap on the length: the script itself is bounded (MAX_STATE_SCRIPT_CHARS).

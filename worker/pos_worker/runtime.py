@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 EXIT_RESTART = 75  # tells the supervisor (Docker restart policy, systemd) to start us again
 EMBED_MIN_RAM = 1536 * 1024 * 1024
 JOB_OVERCOMMIT = 4  # jobs held per HTTP slot (most of them waiting for a rate slot)
+MACHINE_MAX_AGE_S = 600  # the agent writes machine.json every ~10 s
 
 
 @dataclass
@@ -178,7 +179,21 @@ class Worker:
             s.state_dir,
             cpu_cap=s.cpu_limit,
             mem_cap=s.memory_limit_mb * 1024 * 1024 if s.memory_limit_mb else None,
+            machine=self._machine(),
         )
+
+    def _machine(self) -> dict | None:
+        """The agent's report of the machine's CPUs and RAM, if it is recent (the agent
+        writes it every round; an old one is from an agent that stopped)."""
+        if self.agent_dir is None:
+            return None
+        raw = exchange.read_json(self.agent_dir / exchange.MACHINE)
+        if not isinstance(raw, dict):
+            return None
+        at = raw.get("at")
+        if not isinstance(at, int | float) or time.time() - at > MACHINE_MAX_AGE_S:
+            return None
+        return raw
 
     def _compute_slots(self) -> cgroup.Slots:
         return cgroup.compute_slots(
