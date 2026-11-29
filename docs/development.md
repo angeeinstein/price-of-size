@@ -135,7 +135,8 @@ Next steps:
 - [x] Control panel: accounts (Argon2id, TOTP), sessions + CSRF, roles, re-auth, audit;
       overview (live via SSE), nodes, jobs, domains, sources, releases, settings, users
 - [x] Panel: data explorer (log-log price vs. mass/volume/length with fit)
-- [ ] Panel: QA/gold labelling, costs, AI parser chat, passkeys
+- [x] Panel: LLM costs per day, stage and model (`/api/panel/costs`, page Costs)
+- [ ] Panel: QA/gold labelling, AI parser chat, passkeys
 - [x] Polite fetching: per-(domain, egress group) rate slots, AIMD back-off, robots.txt,
       blocks, raw evidence capture, HTML retention (Phase 2 groundwork)
 - [x] Discovery: sitemaps (from robots.txt or explicit), indexes, gzip, per-source URL patterns
@@ -202,7 +203,11 @@ In this order, because capture is the part that cannot be repeated later:
 - [x] Thumbnails (`crawl/thumbnails.py`, worker `fetch/thumbnails.py`): the page's main
       image (schema.org Product image, else og:image) as a `fetch_image` job under the
       image host's robots.txt and rate; a WebP of `thumbnail_px` (256) in raw kind
-      `thumbnail`, raw fetch mode `image`; linked to the page by `main_image` in its snippets
+      `thumbnail`, raw fetch mode `image`; linked to the page by `main_image` in its snippets.
+      Pages first (images a priority below, a quarter of a lease, and the node's HTTP
+      slots go to waiting pages before images); `thumbnail_share`; the address is kept on
+      `offer.image_url` and `POST /api/admin/thumbnails/backfill` fetches missing ones later
+- [x] Panel usable on a phone: navigation drawer, wrapping headers and forms
 - [x] Source sampling (`sample_share`, `sample_key_pattern`) and `deploy/tools/probe_site.py`
 - [x] Sources import and export (`POST /api/admin/sources/import`, Sources page):
       all or nothing, with a dry run and optional discovery; sitemap jobs per source
@@ -219,8 +224,11 @@ In this order, because capture is the part that cannot be repeated later:
       weight and package labels in about 15 languages
 - [x] Request context with every fetch (`evidence["request"]`: headers sent incl.
       Accept-Language and cookies, egress group and address, worker version)
-- [ ] Coverage view: products per size decade (log10 volume and mass) and top-level
-      category, to see sparse ends and choose the next sources
+- [x] Coverage view: products per size decade (log10 volume and mass) and top-level
+      category, to see sparse ends and choose the next sources (`/api/panel/coverage`,
+      Explorer)
+- [x] Panel: sources as a form (lists, patterns, sample, deferral) with JSON as an
+      option, readable source summaries, jobs at a glance (type by status)
 - [ ] Sources for the extremes: electronics distributors' APIs (Mouser, DigiKey, LCSC)
       for the small end; used-market listings (aircraft, boats, trucks, machinery) for
       the large end, kept as used

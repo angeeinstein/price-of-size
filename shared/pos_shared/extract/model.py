@@ -55,6 +55,7 @@ class Extraction:
     flags: list[str] = field(default_factory=list)
     variants: int = 0  # number of variants seen (ProductGroup)
     sources: list[str] = field(default_factory=list)  # which tiers contributed
+    image_url: str | None = None  # the page's main product image (for thumbnails)
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)

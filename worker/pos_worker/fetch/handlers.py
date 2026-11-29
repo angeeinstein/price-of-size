@@ -32,31 +32,61 @@ _CLIENTS: dict[str, Any] = {}
 
 
 class _Limiter:
-    """Concurrent requests of this worker, resizable when its slots change."""
+    """Concurrent requests of this worker, resizable when its slots change. Pages go
+    first: a background request (an image) gets a free slot only while no page waits
+    for one, so thumbnails use what pages leave."""
 
     def __init__(self, limit: int):
         self.limit = limit
         self.active = 0
+        self.pages_waiting = 0
         self._cond: asyncio.Condition | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def _condition(self) -> asyncio.Condition:
         loop = asyncio.get_running_loop()
         if self._cond is None or self._loop is not loop:  # conditions are loop-bound
-            self._cond, self._loop, self.active = asyncio.Condition(), loop, 0
+            self._cond, self._loop, self.active, self.pages_waiting = (
+                asyncio.Condition(),
+                loop,
+                0,
+                0,
+            )
         return self._cond
 
-    async def __aenter__(self):
+    async def acquire(self, background: bool = False) -> None:
         cond = self._condition()
         async with cond:
-            await cond.wait_for(lambda: self.active < self.limit)
+            if background:
+                await cond.wait_for(lambda: self.active < self.limit and self.pages_waiting == 0)
+            else:
+                self.pages_waiting += 1
+                try:
+                    await cond.wait_for(lambda: self.active < self.limit)
+                finally:
+                    self.pages_waiting -= 1
+                    cond.notify_all()  # a background waiter may go now (or after a cancel)
             self.active += 1
 
-    async def __aexit__(self, *exc):
+    async def release(self) -> None:
         cond = self._condition()
         async with cond:
             self.active -= 1
             cond.notify_all()
+
+    @contextlib.asynccontextmanager
+    async def slot(self, background: bool = False):
+        await self.acquire(background)
+        try:
+            yield
+        finally:
+            await self.release()
+
+    async def __aenter__(self):
+        await self.acquire()
+
+    async def __aexit__(self, *exc):
+        await self.release()
 
     def resize(self, limit: int) -> None:
         self.limit = max(1, limit)
@@ -190,6 +220,7 @@ _GATE = _DomainGate()
 # The coordinator's interval is the rate (`max_rate_rps` and the adaptive control);
 # this floor only guards against a missing or broken one (20 requests per second).
 MIN_INTERVAL_S = 0.05
+BACKGROUND_TYPES = ("fetch_image",)  # get an HTTP slot only while no page waits
 MAX_IN_FLIGHT_PER_DOMAIN = 8
 MAX_GATE_DOMAINS = 5000  # above this many, idle domains are forgotten
 IDLE_FORGET_S = 60.0
@@ -203,6 +234,7 @@ async def _gated_fetch(job: api.LeasedJob, url: str, max_bytes: int, **fetch_kw)
         await asyncio.sleep(min(delay, MAX_DELAY_S))
     interval = max(float(job.payload.get("interval_s") or 0), MIN_INTERVAL_S)
     breaker.release_if_unblocked(domain, job.payload)
+    background = getattr(job, "type", None) in BACKGROUND_TYPES
     async with _GATE.use(domain), _GATE.in_flight(domain):
         if breaker.paused(domain):
             return None
@@ -211,7 +243,7 @@ async def _gated_fetch(job: api.LeasedJob, url: str, max_bytes: int, **fetch_kw)
             # whose turn is next holds an HTTP slot while it waits for its start time,
             # so a busy domain's waiting jobs never take the slots of other domains.
             async with _GATE.lock(domain):
-                await slot.enter_async_context(_LIMIT)
+                await slot.enter_async_context(_LIMIT.slot(background=background))
                 if breaker.paused(domain):  # tripped while we waited for a slot
                     return None
                 await _GATE.wait(domain, interval)

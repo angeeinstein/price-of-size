@@ -243,6 +243,15 @@ async def test_scatter_for_the_log_log_plot(world, app):
         small = (await c.get("/api/panel/scatter", params={"x": "mass", "limit": 2})).json()
         again = (await c.get("/api/panel/scatter", params={"x": "mass", "limit": 2})).json()
         other = (await c.get("/api/panel/scatter", params={"x": "mass", "source": "x"})).json()
+        cov = (await c.get("/api/panel/coverage", params={"x": "mass"})).json()
+        assert (await c.get("/api/panel/coverage", params={"x": "bogus"})).status_code == 422
+    # one product per decade (1, 10, 100 kg), none classified yet
+    assert cov["total"] == 3
+    assert [(x["top"], x["decade"], x["n"]) for x in cov["cells"]] == [
+        (None, 0, 1),
+        (None, 1, 1),
+        (None, 2, 1),
+    ]
     assert (small["n"], small["total"]) == (2, 3)
     assert small["fit"]["slope"] == pytest.approx(1.0)
     assert [p["id"] for p in small["points"]] == [p["id"] for p in again["points"]]

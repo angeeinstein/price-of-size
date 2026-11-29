@@ -665,6 +665,8 @@ class Offer(Base):
         server_default=text("'{}'::jsonb"),
         comment="Per-field provenance: method, confidence, parser_version",
     )
+    # the page's main product image as the page gave it: thumbnails can be fetched later
+    image_url: Mapped[str | None] = mapped_column(Text)
     parser_version: Mapped[str | None] = mapped_column(Text)
     validator_version: Mapped[str | None] = mapped_column(Text)
 

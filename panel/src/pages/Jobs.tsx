@@ -39,7 +39,7 @@ function EnqueueUrls() {
         <textarea className="h-28 w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent"
           value={text} onChange={(e) => setText(e.target.value)} placeholder="https://shop.example/p/123" aria-label="URLs" />
         <div className="flex items-end gap-3">
-          <div className="w-64"><Label>Source</Label><Input value={source} onChange={(e) => setSource(e.target.value)} placeholder="e.g. ikea" /></div>
+          <div className="w-full sm:w-64"><Label>Source</Label><Input value={source} onChange={(e) => setSource(e.target.value)} placeholder="e.g. ikea" /></div>
           <Button disabled={!text.trim() || m.isPending} onClick={() => m.mutate()}>Queue</Button>
           {msg && <span className="text-sm text-muted">{msg}</span>}
         </div>

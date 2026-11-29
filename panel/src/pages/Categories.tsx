@@ -82,7 +82,7 @@ function Classification() {
         title="Classification"
         subtitle={`${s.products} products, ${s.products - s.unclassified} classified (${share(s.products - s.unclassified)}), ${s.embedded} embedded; generation ${s.generation}`}
         action={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => setShowEval(!showEval)}>
               {showEval ? "Hide" : "Check"} k-NN
             </Button>

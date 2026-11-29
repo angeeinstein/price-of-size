@@ -34,6 +34,7 @@ from pos_shared.ids import uuid7
 log = logging.getLogger(__name__)
 
 FETCH_TYPES = ("fetch_http", "fetch_robots", "fetch_sitemap", "fetch_api", "fetch_image")
+BACKGROUND_TYPES = ("fetch_image",)  # leased only when pages leave room
 # API queries are governed by the API's usage policy, not robots.txt (see apisources)
 NOT_ROBOTS_GATED = ("fetch_robots", "fetch_api")
 PAGE_TYPES = ("fetch_http", "fetch_sitemap", "fetch_image")  # subject to robots.txt rules
@@ -69,6 +70,7 @@ class CrawlConfig:
     block: dict[str, Any] = field(default_factory=dict)  # block_* settings
     capture_thumbnails: bool = True
     thumbnail_px: int = 256
+    thumbnail_share: float = 1.0
 
     @classmethod
     def from_settings(cls, cfg: dict[str, Any], html_quota_ok: bool) -> "CrawlConfig":
@@ -88,6 +90,7 @@ class CrawlConfig:
             },
             capture_thumbnails=bool(cfg.get("capture_thumbnails", True)),
             thumbnail_px=int(cfg.get("thumbnail_px", 256)),
+            thumbnail_share=float(cfg.get("thumbnail_share", 1.0)),
         )
 
     def block_setting(self, overrides: dict[str, Any] | None, key: str) -> Any:
@@ -267,7 +270,46 @@ async def lease_fetch(
     group = egress_group(node, cfg)
     now: datetime = (await session.execute(select(func.now()))).scalar_one()
     horizon = now + timedelta(seconds=LOOKAHEAD_S)
+    # Pages first. Images (thumbnails) get at most a quarter of a lease, and pages take
+    # whatever images leave; on the node a page waiting for an HTTP slot goes before any
+    # image, so images only use slots pages do not need. (A shop's own images also
+    # queue below its pages.) Without the quarter, long page queues would fill every
+    # lease and images would wait for the end of the crawl even with idle slots.
+    pages = [t for t in types if t not in BACKGROUND_TYPES]
+    background = [t for t in types if t in BACKGROUND_TYPES]
+    # (rounded down: a lease of one to three jobs keeps them all for pages)
+    page_cap = max_jobs - max_jobs // 4 if background else max_jobs
+    served: dict[str, int] = {}  # jobs per domain in this lease, across the passes
+    handouts = await _lease_pass(session, node, group, pages, page_cap, now, horizon, cfg, served)
+    if background:
+        pages_capped = len(handouts) >= page_cap
+        room = max_jobs - len(handouts)
+        handouts += await _lease_pass(
+            session, node, group, background, room, now, horizon, cfg, served
+        )
+        if pages_capped and len(handouts) < max_jobs:  # room the images did not use
+            room = max_jobs - len(handouts)
+            handouts += await _lease_pass(
+                session, node, group, pages, room, now, horizon, cfg, served
+            )
+    return handouts
 
+
+async def _lease_pass(
+    session: AsyncSession,
+    node: Node,
+    group: str,
+    types: list[str],
+    max_jobs: int,
+    now: datetime,
+    horizon: datetime,
+    cfg: CrawlConfig,
+    served: dict[str, int],
+) -> list[Handout]:
+    """`served`: jobs each domain got in this lease so far (updated): one domain never
+    gets more than MAX_BATCH_PER_DOMAIN per lease, pages and images together."""
+    if not types or max_jobs <= 0:
+        return []
     # Domains that cannot be served right now (robots.txt pending, first fetch in
     # flight) are pushed back a little in _lease_domain, so they never hide ready ones;
     # and more candidates than needed are looked at.
@@ -333,9 +375,13 @@ async def lease_fetch(
     for domain in candidates:
         if len(handouts) >= max_jobs:
             break
-        handouts += await _lease_domain(
-            session, node, domain, group, types, max_jobs - len(handouts), now, horizon, cfg
-        )
+        allowance = MAX_BATCH_PER_DOMAIN - served.get(domain, 0)
+        if allowance <= 0:
+            continue
+        room = min(max_jobs - len(handouts), allowance)
+        got = await _lease_domain(session, node, domain, group, types, room, now, horizon, cfg)
+        served[domain] = served.get(domain, 0) + len(got)
+        handouts += got
     return handouts
 
 
