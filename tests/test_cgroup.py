@@ -60,9 +60,11 @@ def test_local_limits_win_over_remote():
     assert s.http == 5  # the stricter cap applies; the coordinator can never raise a local cap
 
 
-def test_the_machines_limits_cap_what_the_container_sees(tmp_path):
+def test_the_machines_limits_cap_what_the_container_sees(tmp_path, monkeypatch):
     # Docker inside a Proxmox LXC: the container's own cgroup has no limits, so it
     # would see the whole host; install.sh passes the LXC's CPUs and RAM as caps
+    # (used when nothing live is known: no agent report, no visible CPU set)
+    monkeypatch.setattr(cgroup, "_usable_cpus", lambda: (float(os.cpu_count()), False))
     root = _v2(tmp_path / "cg")
     lim = cgroup.read_limits(root, cpu_cap=2, mem_cap=2 * GiB)
     assert lim.cpu == min(2.0, float(os.cpu_count()))
@@ -82,3 +84,45 @@ def test_the_worker_reads_its_caps_from_the_environment(monkeypatch):
     monkeypatch.setenv("POS_WORKER_MEMORY_LIMIT_MB", "2048")
     s = WorkerSettings()
     assert s.cpu_limit == 2 and s.memory_limit_mb == 2048
+
+
+def test_live_limits_beat_the_install_time_snapshot(tmp_path, monkeypatch):
+    """The LXC was resized from 2 to 4 cores after install.sh wrote 2: the worker
+    follows the agent's report, or its own CPU set, without a reinstall."""
+    root = _v2(tmp_path / "cg")
+    monkeypatch.setattr(cgroup, "_usable_cpus", lambda: (16.0, False))
+    lim = cgroup.read_limits(
+        root, cpu_cap=2, mem_cap=2 * GiB, machine={"cpus": 4, "mem_bytes": 4 * GiB}
+    )
+    assert lim.cpu == 4 and lim.mem_limit == 4 * GiB
+    assert cgroup.compute_slots(lim).http == 32
+    # no agent (simple mode), but Proxmox's CPU set is visible: it wins over the env
+    monkeypatch.setattr(cgroup, "_usable_cpus", lambda: (4.0, True))
+    lim = cgroup.read_limits(root, cpu_cap=2, mem_cap=2 * GiB)
+    assert lim.cpu == 4 and lim.mem_limit == 2 * GiB
+    # a container quota still wins over everything
+    root = _v2(tmp_path / "cg2", cpu_max="150000 100000")
+    lim = cgroup.read_limits(root, machine={"cpus": 4, "mem_bytes": 4 * GiB})
+    assert lim.cpu == 1.5
+    # nonsense in the report is ignored
+    monkeypatch.setattr(cgroup, "_usable_cpus", lambda: (16.0, False))
+    lim = cgroup.read_limits(_v2(tmp_path / "cg3"), cpu_cap=2, machine={"cpus": "lots"})
+    assert lim.cpu == 2
+
+
+def test_the_worker_ignores_an_old_machine_report(tmp_path):
+    import time
+
+    from pos_shared import exchange
+    from pos_worker.runtime import MACHINE_MAX_AGE_S, Worker
+
+    w = Worker.__new__(Worker)
+    w.agent_dir = tmp_path
+    path = tmp_path / exchange.MACHINE
+    exchange.write_json(path, {"cpus": 4, "mem_bytes": GiB, "at": time.time()})
+    assert w._machine()["cpus"] == 4
+    exchange.write_json(
+        tmp_path / exchange.MACHINE,
+        {"cpus": 4, "mem_bytes": GiB, "at": time.time() - MACHINE_MAX_AGE_S - 1},
+    )
+    assert w._machine() is None

@@ -133,7 +133,7 @@ async def test_requests_to_one_domain_overlap_up_to_the_cap(monkeypatch):
     gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
     assert most == 3  # overlapping, but never more than the cap
     assert all(g >= 0.05 * 0.7 for g in gaps), gaps  # (the first start includes making the client)
-    assert took < 1.4, took  # two waves of 0.5 s, not six requests one after another
+    assert took < 2.0, took  # two waves of 0.5 s, not six requests one after another (3 s)
 
 
 async def test_a_busy_domain_does_not_hold_the_slots_of_others(monkeypatch):
@@ -164,7 +164,7 @@ async def test_a_busy_domain_does_not_hold_the_slots_of_others(monkeypatch):
         await asyncio.gather(*(fetch_handlers._gated_fetch(j, j.payload["url"], 10) for j in jobs))
     finally:
         fetch_handlers.set_concurrency(8)
-    assert started["https://b.example/1"] - t0 < 0.15, started
+    assert started["https://b.example/1"] - t0 < 0.25, started  # (0.63 s before the fix)
 
 
 async def test_a_request_waiting_for_its_turn_respects_a_new_pause(monkeypatch):

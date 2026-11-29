@@ -477,7 +477,8 @@ install_node() {
     url=$LOCAL_COORDINATOR
   fi
   # This machine's CPUs and RAM: in an LXC the worker's container would see the
-  # whole host's. Re-running the installer after a resize updates them.
+  # whole host's. A fallback only: with the agent, the worker follows the machine's
+  # size live (the Docker daemon's view, the CPU set), also after a resize.
   local cpus mem_mb
   cpus=$(nproc 2>/dev/null || true)
   mem_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || true)

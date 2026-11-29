@@ -6,6 +6,8 @@ coordinator; the service never touches Docker. They meet in a shared directory:
     desired.json   written by the service: the signed release it should run
     status.json    written by the agent:   slots, versions, update progress
     health.json    written by the service: proof of life after a (re)start
+    machine.json   written by the agent:   the machine's CPUs and RAM as Docker sees
+                   them (inside an LXC: the LXC's, which the service cannot see)
 
 All writes are atomic (temp file + rename), so a reader never sees half a file.
 """
@@ -19,6 +21,7 @@ from typing import Any
 DESIRED = "desired.json"
 STATUS = "status.json"
 HEALTH = "health.json"
+MACHINE = "machine.json"
 PINNED_KEY = "signing_key.pub"
 
 # `pos-coordinator migrations-pending` answers with its exit code; anything else

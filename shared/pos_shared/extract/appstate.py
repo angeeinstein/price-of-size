@@ -13,6 +13,7 @@ if that is ambiguous, none.
 """
 
 import re
+from functools import lru_cache
 from typing import Any
 
 from pos_shared import units
@@ -22,11 +23,18 @@ _PACKAGE_WORDS = r"packages?|packaging|shipping|cartons?|parcels?|box(?:es)?|ver
 _BOX_WORDS = r"packages?|packaging|cartons?|parcels?|box(?:es)?|verpackung|pakete?"
 
 
-def _words(segment: str) -> list[str]:
-    split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", segment)
-    return [w.lower() for w in re.split(r"[^A-Za-z0-9äöüÄÖÜß]+", split) if w]
+_CAMEL = re.compile(r"([a-z0-9])([A-Z])")
+_NON_WORD = re.compile(r"[^A-Za-z0-9äöüÄÖÜß]+")
 
 
+def _words(segment: str) -> tuple[str, ...]:
+    split = _CAMEL.sub(r"\1 \2", segment)
+    return tuple(w.lower() for w in _NON_WORD.split(split) if w)
+
+
+# Called for every key of a page's app state (IKEA: about 100,000 per page) with a few
+# hundred distinct names: cached.
+@lru_cache(maxsize=65536)
 def _named(segment: str, words: str) -> bool:
     """The segment's first or last word names it ("packageMeasurements", "shippingBox",
     "verpackungsmasse"); a word in the middle does not ("catalogBoxSlim")."""

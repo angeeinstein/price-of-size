@@ -135,7 +135,24 @@ class Manager:
                 await self._maybe_update_self(st, desired)
         self._save(st)
         self._write_agent_health()
+        await self._write_machine()
         return st
+
+    async def _write_machine(self) -> None:
+        """The machine's CPUs and RAM as the Docker daemon sees them, for the service:
+        inside a Proxmox LXC a container sees the whole host, the daemon the LXC (and a
+        resize of it, live). Missing or failing: the service falls back on its own."""
+        try:
+            info = await self.docker.info()
+        except Exception as e:  # noqa: BLE001 - an old or unreachable daemon: no file
+            log.debug("docker info failed: %s", e)
+            return
+        cpus, mem = info.get("NCPU"), info.get("MemTotal")
+        if isinstance(cpus, int) and cpus > 0 and isinstance(mem, int) and mem > 0:
+            exchange.write_json(
+                self.settings.exchange_dir / exchange.MACHINE,
+                {"cpus": cpus, "mem_bytes": mem, "at": self.clock()},
+            )
 
     def _save(self, st: AgentState) -> None:
         st.save(self.data / STATE_FILE)

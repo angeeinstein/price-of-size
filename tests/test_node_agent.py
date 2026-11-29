@@ -567,3 +567,29 @@ def test_a_malformed_trusted_proxy_is_an_error():
     s = AgentSettings(role="coordinator", http_bind="0.0.0.0", trusted_proxies="cloudflared")
     with pytest.raises(ValueError):
         CoordinatorService(s, FakeDocker()).caddy_config()
+
+
+async def test_the_agent_reports_the_machine_as_docker_sees_it(env):
+    """Inside an LXC the service sees the whole host; the agent passes on what the
+    Docker daemon sees (the LXC, and a resize of it), every round."""
+    docker = FakeDocker()
+    sizes = iter([(4, 4 << 30), (8, 6 << 30)])
+
+    async def info():
+        cpus, mem = next(sizes)
+        return {"NCPU": cpus, "MemTotal": mem}
+
+    docker.info = info
+    m, _ = make_manager(env, docker)
+    await m.reconcile_once()
+    first = exchange.read_json(env.exchange_dir / exchange.MACHINE)
+    await m.reconcile_once()
+    second = exchange.read_json(env.exchange_dir / exchange.MACHINE)
+    assert (first["cpus"], first["mem_bytes"]) == (4, 4 << 30)
+    assert (second["cpus"], second["mem_bytes"]) == (8, 6 << 30)
+
+
+async def test_no_machine_report_without_docker_info(env):
+    m, _ = make_manager(env, FakeDocker())  # (an old daemon or a failing call)
+    await m.reconcile_once()
+    assert exchange.read_json(env.exchange_dir / exchange.MACHINE) is None

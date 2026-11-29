@@ -39,6 +39,11 @@ class Limits:
         return max(total - (self.mem_used or 0), 0)
 
 
+def _positive(d: dict | None, key: str) -> float | None:
+    v = d.get(key) if isinstance(d, dict) else None
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) and v > 0 else None
+
+
 def _read(path: Path) -> str | None:
     try:
         return path.read_text().strip()
@@ -56,15 +61,41 @@ def _host_mem_total() -> int | None:
     return None
 
 
+def _usable_cpus() -> tuple[float, bool]:
+    """CPUs this process may run on, and whether that is fewer than the host has.
+    Proxmox gives an LXC its `cores` as a CPU set, which processes in Docker inside it
+    inherit and which follows a resize live; os.cpu_count() would be the host's."""
+    total = os.cpu_count() or 1
+    try:
+        usable = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):  # not Linux
+        return float(total), False
+    return float(usable or total), 0 < usable < total
+
+
 def read_limits(
     root: Path = Path("/sys/fs/cgroup"),
     state_dir: Path | None = None,
     cpu_cap: float | None = None,
     mem_cap: int | None = None,
+    machine: dict | None = None,
 ) -> Limits:
-    """The container's own limits, capped by the machine's (`cpu_cap`, `mem_cap`
-    bytes) where the container cannot see those (Docker inside an LXC)."""
-    host_cpus = float(os.cpu_count() or 1)
+    """The container's own limits, capped by the machine's where the container cannot
+    see those (Docker inside an LXC). The machine's, most current first:
+
+    * `machine`: the node agent's report of what the Docker daemon sees ({"cpus",
+      "mem_bytes"}), re-read every round, so resizing the LXC takes effect by itself;
+    * the CPU set this process may use (Proxmox `cores`), also live;
+    * `cpu_cap` / `mem_cap` (bytes): what install.sh saw when it ran, only when
+      nothing live is known (a worker without an agent).
+    """
+    host_cpus, restricted = _usable_cpus()
+    live_cpus = _positive(machine, "cpus")
+    live_mem = _positive(machine, "mem_bytes")
+    if live_cpus is not None or restricted:
+        cpu_cap = live_cpus  # a stale install-time value must not undercut a live one
+    if live_mem is not None:
+        mem_cap = int(live_mem)
     cpu = host_cpus
     mem_limit = mem_used = None
 
