@@ -238,6 +238,15 @@ async def test_scatter_for_the_log_log_plot(world, app):
     ) as c:
         r = (await c.get("/api/panel/scatter", params={"x": "mass"})).json()
         assert (await c.get("/api/panel/scatter", params={"x": "bogus"})).status_code == 422
+        # a sample: fewer points, but the count and the fit cover every product, and
+        # the same sample comes back on every load
+        small = (await c.get("/api/panel/scatter", params={"x": "mass", "limit": 2})).json()
+        again = (await c.get("/api/panel/scatter", params={"x": "mass", "limit": 2})).json()
+        other = (await c.get("/api/panel/scatter", params={"x": "mass", "source": "x"})).json()
+    assert (small["n"], small["total"]) == (2, 3)
+    assert small["fit"]["slope"] == pytest.approx(1.0)
+    assert [p["id"] for p in small["points"]] == [p["id"] for p in again["points"]]
+    assert (other["n"], other["total"], other["fit"]) == (0, 0, None)
     # the implausible lead brick (900,000 kg/m³) is not plotted
     assert r["n"] == 3 and {p["t"] for p in r["points"]} == {"Thing 0", "Thing 1", "Thing 2"}
     assert r["fit"]["slope"] == pytest.approx(1.0)  # price ∝ mass in this toy world

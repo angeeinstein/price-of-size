@@ -96,7 +96,139 @@ async def test_worker_spaces_requests_after_the_limiter():
         fetch_handlers.http.fetch = orig
     gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
     assert len(sent) == 3, sent
-    assert all(g >= fetch_handlers.MIN_INTERVAL_S - 0.05 for g in gaps), gaps
+    assert all(g >= 0.3 * 0.95 for g in gaps), gaps  # the coordinator's interval
+
+
+async def test_requests_to_one_domain_overlap_up_to_the_cap(monkeypatch):
+    """A domain allowed 5 requests per second gets them although each takes a second:
+    starts are spaced by the interval, not by the previous request's end. The number
+    open at once is capped."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    monkeypatch.setattr(fetch_handlers, "MAX_IN_FLIGHT_PER_DOMAIN", 3)
+    monkeypatch.setattr(fetch_handlers, "_GATE", fetch_handlers._DomainGate())
+    fetch_handlers.set_concurrency(16)
+    open_now, most, starts = 0, 0, []
+
+    async def slow_fetch(client, url, max_bytes=0):
+        nonlocal open_now, most
+        starts.append(asyncio.get_running_loop().time())
+        open_now += 1
+        most = max(most, open_now)
+        await asyncio.sleep(0.5)
+        open_now -= 1
+        return fetch_handlers.http.Response(url=url, status=200)
+
+    class Job:
+        def __init__(self, i):
+            self.payload = {"url": f"https://overlap.example/{i}", "delay_s": 0, "interval_s": 0.05}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", slow_fetch)
+    t0 = asyncio.get_running_loop().time()
+    await asyncio.gather(
+        *(fetch_handlers._gated_fetch(Job(i), Job(i).payload["url"], 10) for i in range(6))
+    )
+    took = asyncio.get_running_loop().time() - t0
+    gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
+    assert most == 3  # overlapping, but never more than the cap
+    assert all(g >= 0.05 * 0.7 for g in gaps), gaps  # (the first start includes making the client)
+    assert took < 1.4, took  # two waves of 0.5 s, not six requests one after another
+
+
+async def test_a_busy_domain_does_not_hold_the_slots_of_others(monkeypatch):
+    """Two HTTP slots, four jobs for A spaced 0.3 s apart: B goes out at once, not
+    after A's waiters (only the job whose turn is next holds a slot while waiting)."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    monkeypatch.setattr(fetch_handlers, "_GATE", fetch_handlers._DomainGate())
+    fetch_handlers.set_concurrency(2)
+    loop = asyncio.get_running_loop()
+    started: dict[str, float] = {}
+
+    async def quick_fetch(client, url, max_bytes=0):
+        started[url] = loop.time()
+        await asyncio.sleep(0.03)
+        return fetch_handlers.http.Response(url=url, status=200)
+
+    class Job:
+        def __init__(self, url, interval):
+            self.payload = {"url": url, "delay_s": 0, "interval_s": interval}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", quick_fetch)
+    t0 = loop.time()
+    jobs = [Job(f"https://a.example/{i}", 0.3) for i in range(4)]
+    jobs.append(Job("https://b.example/1", 0.3))
+    try:
+        await asyncio.gather(*(fetch_handlers._gated_fetch(j, j.payload["url"], 10) for j in jobs))
+    finally:
+        fetch_handlers.set_concurrency(8)
+    assert started["https://b.example/1"] - t0 < 0.15, started
+
+
+async def test_a_request_waiting_for_its_turn_respects_a_new_pause(monkeypatch):
+    """An overlapping request trips the breaker (429) while the next one waits for its
+    start time: the waiting one is not sent."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    monkeypatch.setattr(fetch_handlers, "_GATE", fetch_handlers._DomainGate())
+    sent = []
+
+    async def tripping_fetch(client, url, max_bytes=0):
+        sent.append(url)
+        await asyncio.sleep(0.1)
+        breaker.trip("pause.example", "throttled", 30)
+        return fetch_handlers.http.Response(url=url, status=429)
+
+    class Job:
+        def __init__(self, i):
+            self.payload = {"url": f"https://pause.example/{i}", "delay_s": 0, "interval_s": 0.3}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", tripping_fetch)
+    try:
+        results = await asyncio.gather(
+            *(fetch_handlers._gated_fetch(Job(i), Job(i).payload["url"], 10) for i in range(2))
+        )
+    finally:
+        breaker.reset()
+    assert sent == ["https://pause.example/0"] and results[1] is None
+
+
+async def test_gate_state_of_a_busy_domain_is_never_forgotten(monkeypatch):
+    """Past the domain limit, idle domains are dropped, but not one with requests open
+    (its spacing and in-flight cap would start over)."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    gate = fetch_handlers._DomainGate()
+    monkeypatch.setattr(fetch_handlers, "_GATE", gate)
+    monkeypatch.setattr(fetch_handlers, "MAX_GATE_DOMAINS", 2)
+    monkeypatch.setattr(fetch_handlers, "IDLE_FORGET_S", 0.0)
+    release = asyncio.Event()
+
+    async def held_fetch(client, url, max_bytes=0):
+        if "busy" in url:
+            await release.wait()
+        return fetch_handlers.http.Response(url=url, status=200)
+
+    class Job:
+        def __init__(self, url):
+            self.payload = {"url": url, "delay_s": 0, "interval_s": 0.05}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", held_fetch)
+    busy = asyncio.create_task(
+        fetch_handlers._gated_fetch(Job("https://busy.example/1"), "https://busy.example/1", 10)
+    )
+    await asyncio.sleep(0.05)
+    sem = gate.in_flight("busy.example")
+    for i in range(4):  # idle domains push the table over its limit
+        u = f"https://idle{i}.example/"
+        await fetch_handlers._gated_fetch(Job(u), u, 10)
+    assert gate.in_flight("busy.example") is sem and "idle0.example" not in gate._locks
+    release.set()
+    await busy
 
 
 # --- with the database -------------------------------------------------------------
