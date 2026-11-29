@@ -202,7 +202,11 @@ In this order, because capture is the part that cannot be repeated later:
 - [x] Thumbnails (`crawl/thumbnails.py`, worker `fetch/thumbnails.py`): the page's main
       image (schema.org Product image, else og:image) as a `fetch_image` job under the
       image host's robots.txt and rate; a WebP of `thumbnail_px` (256) in raw kind
-      `thumbnail`, raw fetch mode `image`; linked to the page by `main_image` in its snippets
+      `thumbnail`, raw fetch mode `image`; linked to the page by `main_image` in its snippets.
+      Pages first (images a priority below, a quarter of a lease, and the node's HTTP
+      slots go to waiting pages before images); `thumbnail_share`; the address is kept on
+      `offer.image_url` and `POST /api/admin/thumbnails/backfill` fetches missing ones later
+- [x] Panel usable on a phone: navigation drawer, wrapping headers and forms
 - [x] Source sampling (`sample_share`, `sample_key_pattern`) and `deploy/tools/probe_site.py`
 - [x] Sources import and export (`POST /api/admin/sources/import`, Sources page):
       all or nothing, with a dry run and optional discovery; sitemap jobs per source

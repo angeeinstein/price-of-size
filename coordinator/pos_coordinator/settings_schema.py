@@ -351,6 +351,18 @@ GROUPS: list[dict[str, Any]] = [
                 unit="px",
             ),
             _f(
+                "thumbnail_share",
+                "Thumbnails for a share of products",
+                "1 = every product. Less (0.2 = one in five) saves an image request per "
+                "product left out; the same products are chosen every time. Pages always "
+                "go first, images only use what is left. Missing ones can be fetched "
+                "later (Sources: Thumbnails).",
+                "number",
+                min=0,
+                max=1,
+                step=0.05,
+            ),
+            _f(
                 "html_keep_first_pages",
                 "Always archive the first pages",
                 "Full HTML of the first pages of every domain is kept even above the "

@@ -35,8 +35,8 @@ function SourceEditor({ source, onDone }: { source?: SourceRow; onDone: () => vo
   });
   return (
     <CardBody className="space-y-3 border-b border-line">
-      <div className="flex gap-3">
-        <div className="w-64"><Label>Name</Label><Input value={name} disabled={!!source} onChange={(e) => setName(e.target.value)} /></div>
+      <div className="flex flex-wrap gap-3">
+        <div className="w-full sm:w-64"><Label>Name</Label><Input value={name} disabled={!!source} onChange={(e) => setName(e.target.value)} /></div>
         <div><Label>Type</Label>
           <select value={type} onChange={(e) => setType(e.target.value)} className="h-9 rounded-md border border-line bg-panel px-2 text-sm">
             {["scraper", "api"].map((t) => <option key={t}>{t}</option>)}
@@ -61,7 +61,7 @@ function SourceEditor({ source, onDone }: { source?: SourceRow; onDone: () => vo
         <textarea className="h-48 w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent"
           value={config} onChange={(e) => setConfig(e.target.value)} aria-label="Source config" /></div>
       {error && <p className="text-sm text-bad">{error}</p>}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button onClick={() => save.mutate()} disabled={!name}>Save</Button>
         <Button variant="outline" onClick={onDone}>Cancel</Button>
       </div>
@@ -147,7 +147,7 @@ function SourceImporter({ onDone }: { onDone: () => void }) {
           </ul>
         </div>
       )}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button variant="outline" disabled={!text.trim() || run.isPending} onClick={() => run.mutate(true)}>Check</Button>
         <Button disabled={!text.trim() || run.isPending} onClick={() => run.mutate(false)}>Import</Button>
         <Button variant="outline" onClick={onDone}>Close</Button>
@@ -185,15 +185,25 @@ export function SourcesPage() {
   const sources = useQuery({ queryKey: ["sources"], queryFn: () => api.get<SourceRow[]>("/api/admin/sources") });
   const [editing, setEditing] = useState<string | null>(null);
   const [msg, setMsg] = useState<Record<string, string>>({});
+  // functional update: several messages can land before a re-render (Discover all)
+  const say = (name: string, text: string) => setMsg((m) => ({ ...m, [name]: text }));
   const [discoveringAll, setDiscoveringAll] = useState(false);
   const discover = useMutation({
     mutationFn: (name: string) =>
       api.post<{ sitemaps: number; seeds: number; waiting_for_robots: number }>(`/api/admin/sources/${encodeURIComponent(name)}/discover`),
     onSuccess: (r, name) => {
       const waiting = r.waiting_for_robots ? `; ${r.waiting_for_robots} domains wait for robots.txt, their sitemaps follow` : "";
-      setMsg({ ...msg, [name]: `queued ${r.sitemaps} sitemaps, ${r.seeds} seeds${waiting}` });
+      say(name, `queued ${r.sitemaps} sitemaps, ${r.seeds} seeds${waiting}`);
       qc.invalidateQueries({ queryKey: ["jobs"] }); },
-    onError: (e, name) => setMsg({ ...msg, [name]: e instanceof ApiError ? e.message : String(e) }),
+    onError: (e, name) => say(name, e instanceof ApiError ? e.message : String(e)),
+  });
+  const thumbs = useMutation({
+    mutationFn: (name: string) =>
+      api.post<{ missing: number; queued: number }>("/api/admin/thumbnails/backfill", { source: name }),
+    onSuccess: (r, name) => say(name, r.missing
+      ? `queued ${r.queued} missing thumbnails (after the pages: images only use what pages leave)`
+      : "no thumbnails missing for products with a price and a size"),
+    onError: (e, name) => say(name, e instanceof ApiError ? e.message : String(e)),
   });
   // one after the other, so each message lands and the coordinator is not hit 20 times at once
   const discoverAll = async () => {
@@ -208,7 +218,7 @@ export function SourcesPage() {
     <>
       <PageTitle title="Sources" subtitle="Where URLs come from: sitemaps, seeds and which pages count as products"
         action={admin && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="outline" disabled={discoveringAll || !sources.data?.some((s) => s.status === "active")}
               onClick={discoverAll}>{discoveringAll ? "Discovering..." : "Discover all active"}</Button>
             <Button variant="outline" disabled={!sources.data?.length} onClick={() => exportSources(sources.data ?? [])}>Export</Button>
@@ -223,7 +233,7 @@ export function SourcesPage() {
         {sources.data?.map((s) => (
           <div key={s.name} className="border-b border-line last:border-0">
             {editing === s.name ? <SourceEditor source={s} onDone={() => setEditing(null)} /> : (
-              <div className="flex items-start justify-between gap-4 px-5 py-4">
+              <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start sm:justify-between md:px-5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-medium">{s.name}
                     <Badge tone={s.status === "active" ? "ok" : s.status === "deferred" ? "warn" : "muted"}>{s.status}</Badge></div>
@@ -232,8 +242,11 @@ export function SourcesPage() {
                   {msg[s.name] && <div className="mt-1 text-sm text-muted">{msg[s.name]}</div>}
                 </div>
                 {admin && (
-                  <div className="flex shrink-0 gap-2">
+                  <div className="flex shrink-0 flex-wrap gap-2">
                     <Button size="sm" variant="outline" onClick={() => setEditing(s.name)}>Edit</Button>
+                    <Button size="sm" variant="outline" disabled={thumbs.isPending}
+                      title="Fetch missing thumbnails of this source's products with a price and a size"
+                      onClick={() => thumbs.mutate(s.name)}>Thumbnails</Button>
                     <Button size="sm" disabled={s.status !== "active"} onClick={() => discover.mutate(s.name)}>Discover</Button>
                   </div>
                 )}

@@ -38,7 +38,7 @@ export function UsersPage() {
         <CardHeader title="Add user" />
         <CardBody className="flex flex-wrap items-end gap-3">
           <div className="w-48"><Label>Username</Label><Input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></div>
-          <div className="w-64"><Label>Initial password (min. 12)</Label><Input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
+          <div className="w-full sm:w-64"><Label>Initial password (min. 12)</Label><Input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
           <div><Label>Role</Label>
             <select className="h-9 rounded-md border border-line bg-panel px-2 text-sm" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
               <option>viewer</option><option>admin</option>

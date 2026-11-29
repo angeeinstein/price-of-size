@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pos_coordinator import runtime_settings
 from pos_coordinator.api.deps import CurrentAdmin, CurrentViewer, SensitiveAdmin, Session
-from pos_coordinator.crawl import apisources, deferral, discovery, scheduler
+from pos_coordinator.crawl import apisources, deferral, discovery, scheduler, thumbnails
 from pos_coordinator.models import (
     AuditLog,
     DomainEgressState,
@@ -373,6 +373,43 @@ async def import_sources(body: SourcesImport, admin: CurrentAdmin, session: Sess
             )
             await session.commit()
     return {"dry_run": False, "sources": results}
+
+
+class ThumbnailBackfill(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str | None = Field(None, max_length=100)
+    valid_only: bool = True  # only products with a price and a plausible measurement
+    limit: int = Field(100_000, ge=1, le=2_000_000)
+    dry_run: bool = False
+
+
+@router.post("/thumbnails/backfill")
+async def backfill_thumbnails(body: ThumbnailBackfill, admin: CurrentAdmin, session: Session):
+    """Queue missing thumbnails from the image addresses kept with the offers: for
+    products crawled while thumbnails were off or outside the share, or only for the
+    ones that turned out usable. They queue below pages, so the crawl goes first."""
+    cfg = scheduler.CrawlConfig.from_settings(
+        await runtime_settings.get_all(session), html_quota_ok=True
+    )
+    report = await thumbnails.backfill(
+        session,
+        cfg,
+        source=body.source,
+        valid_only=body.valid_only,
+        limit=body.limit,
+        dry_run=body.dry_run,
+    )
+    if not body.dry_run:
+        session.add(
+            AuditLog(
+                actor=admin.name,
+                action="thumbnails.backfill",
+                target=body.source or "*",
+                details={**body.model_dump(), **report},
+            )
+        )
+        await session.commit()
+    return report
 
 
 @router.get("/sources")

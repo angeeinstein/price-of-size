@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "html_keep_first_pages": 500,  # always archive the first pages of every domain
     "capture_thumbnails": True,  # one small colour image per product page
     "thumbnail_px": 256,  # long side
+    "thumbnail_share": 1.0,  # part of the products that get one (by a hash of the page)
     "html_keep_sample_fraction": 0.02,  # ...and a random sample of all others
     # Identifies the crawler honestly; robots.txt rules for this product token apply.
     "user_agent": "Mozilla/5.0 (compatible; PriceOfSizeBot/0.1)",
@@ -136,6 +137,7 @@ VALIDATORS: dict[str, Any] = {
     "html_keep_first_pages": _int_in(0, 1_000_000),
     "capture_thumbnails": lambda v: isinstance(v, bool),
     "thumbnail_px": _int_in(32, 1024),
+    "thumbnail_share": _number_in(0, 1),
     "postgres_disk_budget_gb": _number_in(1),
     "coordinator.run_worker": lambda v: isinstance(v, bool),
     "heartbeat_interval_s": _number_in(2, 600),

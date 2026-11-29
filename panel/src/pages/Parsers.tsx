@@ -24,7 +24,7 @@ function TestRun({ id }: { id: string }) {
             {r.passes === true && <Badge tone="ok">matches the LLM</Badge>}
             {r.passes === false && <Badge tone="bad">differs from the LLM</Badge>}
           </div>
-          <div className="mt-1 grid grid-cols-2 gap-3 text-xs">
+          <div className="mt-1 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
             <div>
               <div className="text-muted">Parser</div>
               <div>{r.found.title}</div>

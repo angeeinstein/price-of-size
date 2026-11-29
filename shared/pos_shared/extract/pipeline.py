@@ -29,6 +29,9 @@ def extract_evidence(evidence: dict[str, Any]) -> Extraction:
     ex.measurements += spectext.measurements(pairs + html_pairs, locale)
     if not ex.title:
         ex.title = snip.get("title")
+    image = snip.get("main_image")
+    if isinstance(image, str) and image.startswith(("http://", "https://")) and len(image) <= 8000:
+        ex.image_url = image
     price_rules.apply(ex, snip.get("price_blocks") or [])
     verdict = (evidence.get("verdict") or {}).get("kind")
     if verdict and verdict != "ok":

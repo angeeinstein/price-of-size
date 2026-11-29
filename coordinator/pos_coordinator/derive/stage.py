@@ -410,6 +410,7 @@ async def _write(
             availability=o.availability,
             condition=o.condition,
             pack_size=ex.pack_size,
+            image_url=ex.image_url,
             flags=sorted(flags),
             fields={
                 "price": {

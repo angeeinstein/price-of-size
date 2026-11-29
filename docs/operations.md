@@ -369,6 +369,26 @@ curl -X POST https://pos.example.org/api/admin/sources/import -H "Authorization:
      "deferred": {"reason": "bot_block", "retry_with": "permission"}}}]}'
 ```
 
+### Thumbnails
+
+After a product page, its main image (the schema.org Product image, else og:image) is
+fetched once a year at most and kept as a small WebP (setting `thumbnail_px`, 256 px).
+Images never slow the crawl down: an image job queues a priority below its page, gets
+at most a quarter of a node's lease, and on the node a page waiting for an HTTP slot
+goes before any image. `thumbnail_share` takes a fixed part of the products (by a hash
+of the page, so the same ones every time); `capture_thumbnails` switches them off.
+
+The image address is kept with each offer, so missing thumbnails can be fetched later,
+for example only for products with a price and a size (panel: Sources, Thumbnails):
+
+```bash
+curl -X POST https://pos.example.org/api/admin/thumbnails/backfill -H "Authorization: Bearer $POS_ADMIN_TOKEN" \
+  -H 'content-type: application/json' -d '{"source": "obi", "valid_only": true, "dry_run": true}'
+```
+
+Offers derived before 0.1.9 have no address yet; `pos-coordinator rebuild-derived`
+fills it from the stored snippets.
+
 ### API sources: Wikidata
 
 The upper end of the size range (aircraft, ships, spacecraft, bridges, buildings)

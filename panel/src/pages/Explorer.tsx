@@ -89,7 +89,7 @@ export function ExplorerPage() {
             : `${q.data.total.toLocaleString()} products`)
             + (q.data.fit ? ` · log-log slope ${q.data.fit.slope.toFixed(2)} over all ${q.data.total.toLocaleString()}` : "") : "…"}
           action={
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source" className={select}>
                 <option value="">all sources</option>
                 {sources.data?.filter((s) => s.status !== "deferred").map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
