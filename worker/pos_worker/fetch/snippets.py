@@ -18,7 +18,9 @@ from lxml import etree, html
 
 from pos_shared.extract.appstate import is_box_list_segment, is_package_segment
 
-SNIPPETS_VERSION = "3"  # 3: main_image
+# 4: description, ratings, was and unit prices, shipping, variants, included lists
+# 3: main_image
+SNIPPETS_VERSION = "4"
 
 MAX_ITEMS = 60  # per kind
 MAX_ITEM_CHARS = 200_000  # per captured element
@@ -32,6 +34,107 @@ SPEC_HINT = re.compile(
     re.I,
 )
 META_KEEP = re.compile(r"^(og:|product:|twitter:|article:|description$|keywords$|title$)", re.I)
+# Wider capture (spec: storage per fetch). Matched against class and id of an element.
+DESCRIPTION_HINT = re.compile(
+    r"description|beschreibung|descripcion|descrizione|opis|описание|long-?desc|product-?text|"
+    r"usp|bullet|highlights|key-?features",
+    re.I,
+)
+RATING_HINT = re.compile(
+    r"rating|review-?summary|stars|bewertung|aggregate|valoraci|avis|recens", re.I
+)
+# struck-through "was" prices, unit prices ("Grundpreis", "/kg"), quantity tiers
+PRICE_EXTRA_HINT = re.compile(
+    r"old-?price|was-?price|strike|uvp|statt|regular-?price|list-?price|rrp|msrp|"
+    r"unit-?price|base-?price|grundpreis|price-?per|tier|staffel|bulk-?price|price-?break",
+    re.I,
+)
+SHIPPING_HINT = re.compile(
+    r"shipping|delivery|versand|liefer|zustell|dispatch|livraison|envio|spedizione|dostaw",
+    re.I,
+)
+VARIANT_HINT = re.compile(
+    r"variant|swatch|option|configurator|size-?select|color-?select|farb|groesse|größe", re.I
+)
+INCLUDED_HINT = re.compile(
+    r"lieferumfang|included|in-?the-?box|scope-?of-?delivery|accessor|zubeh|spare|ersatzteil|"
+    r"set-?content|bundle|contents",
+    re.I,
+)
+# Headings above such lists ("Lieferumfang", "What's in the box"): the next element is kept
+INCLUDED_HEADING = re.compile(
+    r"lieferumfang|im lieferumfang|packungsinhalt|inhalt der packung|in the box|what'?s included|"
+    r"included|scope of delivery|set (contains|includes)|bestehend aus|zubehör|accessories|"
+    r"ersatzteile|spare parts|contenu|contenido|contenuto|zawartość",
+    re.I,
+)
+TEXT_CAPS = {"description": 20_000, "ratings": 2_000, "shipping": 3_000}
+# A cheap first test (substrings, in C): most elements match none of the hints, and a
+# regular expression with dozens of alternatives is slow on long class names.
+_HINT_STEMS = (
+    "desc",
+    "beschreib",
+    "opis",
+    "описан",
+    "usp",
+    "bullet",
+    "highlight",
+    "feature",
+    "rating",
+    "review",
+    "stars",
+    "bewert",
+    "aggregat",
+    "valorac",
+    "avis",
+    "recens",
+    "price",
+    "preis",
+    "uvp",
+    "statt",
+    "strike",
+    "rrp",
+    "msrp",
+    "tier",
+    "staffel",
+    "bulk",
+    "ship",
+    "deliver",
+    "versand",
+    "liefer",
+    "zustell",
+    "dispatch",
+    "livraison",
+    "envio",
+    "spedizion",
+    "dostaw",
+    "variant",
+    "swatch",
+    "option",
+    "configurator",
+    "select",
+    "farb",
+    "groesse",
+    "größe",
+    "include",
+    "box",
+    "scope",
+    "accessor",
+    "zubeh",
+    "spare",
+    "ersatz",
+    "set",
+    "bundle",
+    "content",
+)
+
+
+def _maybe_hinted(cid: str) -> bool:
+    low = cid.lower()
+    return any(stem in low for stem in _HINT_STEMS)
+
+
+OUTER_CAPS = {"price_extra": 3_000, "variants": 20_000, "included": 30_000}
 
 
 class _Budget:
@@ -138,6 +241,14 @@ def capture(page: bytes | str, url: str | None = None) -> dict[str, Any]:
         ),
     )
     collect("availability", doc.xpath("//*[@itemprop='availability']"))
+    # Wider capture: one pass over the elements, classified by class and id
+    for kind, elements in _wider(doc).items():
+        if kind in TEXT_CAPS:
+            cap = TEXT_CAPS[kind]
+            collect(kind, elements, render=lambda el, cap=cap: _text(el)[:cap])
+        else:
+            cap = OUTER_CAPS[kind]
+            collect(kind, elements, render=lambda el, cap=cap: _outer(el)[:cap])
 
     images = []
     for src in doc.xpath(
@@ -425,6 +536,57 @@ def _app_state(doc, budget) -> list[dict]:
     if meta["truncated"]:
         kept.append({"truncated": True})
     return kept
+
+
+_SKIP_TAGS = {"script", "style", "noscript", "svg", "head", "meta", "link", "template", "path"}
+_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "strong", "b", "dt", "summary", "button"}
+
+
+def _wider(doc) -> dict[str, list]:
+    """Elements of the wider capture, in document order. Description, ratings and
+    shipping are kept as text (outermost: one block, not its parts); "was" and unit
+    prices as the specific element (innermost); variant selectors and included or
+    accessory lists as HTML, for their quantities and links."""
+    found: dict[str, list] = {k: [] for k in (*TEXT_CAPS, *OUTER_CAPS)}
+    for el in doc.iter():
+        tag = el.tag if isinstance(el.tag, str) else ""
+        if not tag or tag in _SKIP_TAGS:
+            continue
+        if tag in _HEADINGS:
+            text = _text(el)
+            if len(text) <= 80 and INCLUDED_HEADING.search(text):
+                target = el.getnext() if el.getnext() is not None else el.getparent()
+                if target is not None:
+                    found["included"].append(target)
+        if tag in ("del", "s", "strike"):
+            found["price_extra"].append(el)
+        cid = f"{el.get('class', '')} {el.get('id', '')}"
+        itemprop = el.get("itemprop")
+        if itemprop == "description":
+            found["description"].append(el)
+        elif itemprop == "aggregateRating":
+            found["ratings"].append(el)
+        if not _maybe_hinted(cid) and not (tag == "select" and el.get("name")):
+            continue
+        if DESCRIPTION_HINT.search(cid):
+            found["description"].append(el)
+        if RATING_HINT.search(cid):
+            found["ratings"].append(el)
+        if PRICE_EXTRA_HINT.search(cid):
+            found["price_extra"].append(el)
+        if SHIPPING_HINT.search(cid):
+            found["shipping"].append(el)
+        if (tag == "select" and VARIANT_HINT.search(f"{cid} {el.get('name', '')}")) or (
+            tag != "select" and tag != "option" and VARIANT_HINT.search(cid)
+        ):
+            found["variants"].append(el)
+        if INCLUDED_HINT.search(cid):
+            found["included"].append(el)
+    out = {}
+    for kind, elements in found.items():
+        unique = list(dict.fromkeys(elements))
+        out[kind] = _innermost(unique) if kind == "price_extra" else _outermost(unique)
+    return out
 
 
 def _outermost(elements):

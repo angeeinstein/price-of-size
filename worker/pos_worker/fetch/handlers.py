@@ -10,13 +10,16 @@ import asyncio
 import contextlib
 import hashlib
 import json
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import zstandard
+from lxml import etree
+from lxml import html as lxml_html
 
-from pos_shared import api
+from pos_shared import api, htmlblocks
 from pos_shared.ids import uuid7
 from pos_shared.version import __version__
 from pos_worker.fetch import blocks, breaker, http, sitemaps, snippets, thumbnails
@@ -123,6 +126,69 @@ async def _store(ctx: JobContext, kind: str, data: bytes, compress: bool = True)
     sha = hashlib.sha256(blob).hexdigest()
     await ctx.upload_raw(kind, sha, blob)
     return sha
+
+
+class _SeenBlocks:
+    """Site-wide blocks this worker has met, per domain: a block goes to the block
+    store from its second page on (the first page keeps it inline), so blocks unique
+    to one page never become separate objects. Bounded (least recently used)."""
+
+    def __init__(self, size: int = 20_000):
+        self.size = size
+        self._seen: OrderedDict[tuple[str, str], str | None] = OrderedDict()
+
+    def stored_key(self, domain: str, digest: str) -> tuple[bool, str | None]:
+        """(seen before?, its block-store key if already stored)."""
+        k = (domain, digest)
+        if k in self._seen:
+            self._seen.move_to_end(k)
+            return True, self._seen[k]
+        self._seen[k] = None
+        if len(self._seen) > self.size:
+            self._seen.popitem(last=False)
+        return False, None
+
+    def remember(self, domain: str, digest: str, key: str) -> None:
+        self._seen[(domain, digest)] = key
+
+
+_BLOCKS = _SeenBlocks()
+
+
+async def _store_html(ctx: JobContext, domain: str, body: bytes) -> str:
+    """The page as a skeleton with its site-wide blocks stored apart (once per block),
+    or plain when it has none worth it. The skeleton is joined back and compared
+    before it is stored: a page is never kept in a form that cannot give it back."""
+    parts, kept = [], {}
+    for part in htmlblocks.split(body):
+        if isinstance(part, bytes):
+            if parts and isinstance(parts[-1], bytes):
+                parts[-1] += part
+            else:
+                parts.append(part)
+            continue
+        block = part[0]
+        digest = hashlib.sha256(block).hexdigest()
+        seen, key = _BLOCKS.stored_key(domain, digest)
+        if not seen:  # first time on this domain: inline
+            if parts and isinstance(parts[-1], bytes):
+                parts[-1] += block
+            else:
+                parts.append(block)
+            continue
+        if key is None:
+            key = await _store(ctx, "html_block", block)
+            _BLOCKS.remember(domain, digest, key)
+        kept[key] = block
+        parts.append(key)
+    if not kept:
+        return await _store(ctx, "html", body)
+    skel = htmlblocks.skeleton(body, parts)
+    try:
+        htmlblocks.join(skel, kept.__getitem__)  # compares the hash of the result
+    except (htmlblocks.BrokenSkeleton, KeyError):
+        return await _store(ctx, "html", body)
+    return await _store(ctx, "html", skel)
 
 
 def _request(job: api.LeasedJob, res: http.Response) -> dict[str, Any]:
@@ -307,7 +373,12 @@ async def fetch_http(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
         or not snip.get("has_structured_data")
         or verdict.kind == "blocked"
     )
-    html_sha = await _store(ctx, "html", res.body) if keep and res.body else None
+    html_sha = None
+    if keep and res.body:
+        if job.payload.get("html_blocks"):
+            html_sha = await _store_html(ctx, urlsplit(url).hostname or "", res.body)
+        else:
+            html_sha = await _store(ctx, "html", res.body)
 
     fetch = api.FetchRecord(
         id=uuid7(),
@@ -471,6 +542,97 @@ async def fetch_robots(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
             "retry_after_s": res.retry_after_s,
             "verdict": verdict.kind,
             "reason": verdict.reason,
+        },
+        fetches=[fetch],
+    )
+
+
+MAX_LISTING_LINKS = 5000
+
+
+def listing_links(text: str, base: str) -> tuple[list[str], bool]:
+    """The links of a category or listing page: absolute, without fragments, http(s)
+    only, in page order, at most MAX_LISTING_LINKS (and whether there were more). The
+    coordinator decides which are products and which more listings."""
+    try:
+        doc = lxml_html.fromstring(text)
+    except (etree.ParserError, ValueError):
+        return [], False
+    base = next(iter(doc.xpath("//base/@href")), None) or base
+    out: dict[str, None] = {}
+    for href in doc.xpath("//a/@href | //link[@rel='next']/@href"):
+        href = href.strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        try:
+            absolute = urljoin(base, href).split("#", 1)[0]
+        except ValueError:
+            continue
+        if absolute.startswith(("http://", "https://")) and len(absolute) <= 2000:
+            out.setdefault(absolute, None)
+            if len(out) >= MAX_LISTING_LINKS:
+                return list(out), True
+    return list(out), False
+
+
+@handler("fetch_listing")
+async def fetch_listing(job: api.LeasedJob, ctx: JobContext) -> api.JobResult:
+    """A category or listing page of a shop without a sitemap: its links are the
+    evidence (like a sitemap's URLs); the coordinator follows them."""
+    url = str(job.payload["url"])
+    domain = urlsplit(url).hostname or ""
+    got = await _gated_fetch(job, url, http.MAX_BODY_BYTES)
+    if got is None:
+        return _skipped(job, domain)
+    fetched_at, res = got
+    text = (
+        _decode(res.body, res.content_type)
+        if res.body and http.is_textual(res.content_type)
+        else ""
+    )
+    verdict = blocks.classify(res.status, text[:50_000], res.error)
+    breaker.trip(domain, verdict.kind, res.retry_after_s, breaker.block_pause(job.payload))
+    links, truncated = [], False
+    if res.status == 200 and text and verdict.kind == "ok":
+        links, truncated = listing_links(text, res.final_url or url)
+    evidence = {
+        "url": url,
+        "final_url": res.final_url,
+        "status": res.status,
+        "headers": res.headers,
+        "fetched_at": fetched_at.isoformat(),
+        "error": res.error,
+        "kind": "listing",
+        "links": links,
+        "truncated": truncated,
+        "request": _request(job, res),
+    }
+    sha = await _store(ctx, "snippets", json.dumps(evidence, sort_keys=True).encode())
+    fetch = api.FetchRecord(
+        id=uuid7(),
+        url=url,
+        final_url=res.final_url,
+        status=res.status,
+        fetched_at=fetched_at,
+        mode="http",
+        content_type=(res.content_type or "")[:200] or None,
+        response_bytes=len(res.body),
+        blob_sha256=sha,
+        source=job.payload.get("source"),
+        error=res.error,
+    )
+    return done(
+        job,
+        {
+            "status": res.status,
+            "elapsed_ms": res.elapsed_ms,
+            "error": res.error,
+            "retry_after_s": res.retry_after_s,
+            "verdict": verdict.kind,
+            "reason": verdict.reason,
+            "redirect_to": res.redirected_to,
+            "link_count": len(links),
+            "evidence_sha256": sha,
         },
         fetches=[fetch],
     )

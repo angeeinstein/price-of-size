@@ -1,9 +1,18 @@
 """Run all extraction tiers over one fetch's raw evidence."""
 
+import json
 from typing import Any
 
 from pos_shared import units
-from pos_shared.extract import EXTRACT_VERSION, appstate, jsonld, price_rules, spectext, wikidata
+from pos_shared.extract import (
+    EXTRACT_VERSION,
+    appstate,
+    jsonld,
+    microdata,
+    price_rules,
+    spectext,
+    wikidata,
+)
 from pos_shared.extract.model import Extraction
 
 
@@ -13,6 +22,15 @@ def extract_evidence(evidence: dict[str, Any]) -> Extraction:
     locale = units.page_locale(snip.get("lang"))
     ex = Extraction(extract_version=EXTRACT_VERSION)
     pairs = jsonld.extract(snip.get("json_ld") or [], ex, locale)
+    if "jsonld" not in ex.sources:
+        # tier 2: the same product marked up as microdata or RDFa, read as JSON-LD
+        for kind, syntax in (("microdata", microdata.MICRODATA), ("rdfa", microdata.RDFA)):
+            found = microdata.items(snip.get(kind) or [], syntax)
+            if found:
+                pairs += jsonld.extract([json.dumps(found)], ex, locale)
+                if "jsonld" in ex.sources:
+                    ex.sources[ex.sources.index("jsonld")] = kind
+                    break
     state_pairs = appstate.pairs(
         snip.get("app_state") or [], locale, {"gtin": ex.gtin, "sku": ex.sku, "mpn": ex.mpn}
     )

@@ -142,9 +142,11 @@ Next steps:
 - [x] Discovery: sitemaps (from robots.txt or explicit), indexes, gzip, per-source URL patterns
 - [x] API sources (`crawl/apisources.py`, `fetch_api` jobs): Wikidata SPARQL per class,
       paged; one fetch derives many products (`pos_shared/extract/wikidata.py`)
-- [ ] Discovery from category pages (links), scheduled re-discovery and re-fetch
+- [x] Discovery from category pages (`listings`, `listing_url_pattern`; `fetch_listing`
+      jobs return a page's links; products by `product_url_pattern`, nested at most 8)
 - [ ] Browser fetching (Playwright) for pages without data over plain HTTP
-- [ ] Node dashboard (local web UI) and quiet hours; Raspberry Pi SD-card friendly spool
+- [x] Node status page (`pos_worker/statuspage.py`, port 8099, read-only, no secrets)
+- [ ] Quiet hours; Raspberry Pi SD-card friendly spool
 
 ### Phase 2: extraction and the derived layer
 
@@ -173,7 +175,8 @@ pos-coordinator fx-refresh        # ECB reference rates (also fetched daily)
       within the category (parent's distribution for small ones), hourly
 - [x] LLM review of flagged offers (`validity/review.py`, table `price_review`): a
       rejection takes the offer out of the canonical price; panel: Price checks
-- [ ] Tier 2 (microdata/RDFa)
+- [x] Tier 2: microdata and RDFa (`extract/microdata.py`), converted to JSON-LD objects
+      and read by the JSON-LD tier, when a page has no JSON-LD product
 - [x] Per-site declarative parsers (`pos_shared/extract/site_parser.py`,
       `derive/site_parsers.py`): written by the LLM from pages the LLM tier read,
       checked on held-out pages, active per domain, run in the derive stage on the
@@ -197,9 +200,14 @@ pos-coordinator fx-refresh        # ECB reference rates (also fetched daily)
 
 In this order, because capture is the part that cannot be repeated later:
 
-- [ ] Wider snippet capture: description text, ratings, "was" and unit prices,
-      quantity tiers, shipping, variant selectors, included articles and accessories
-- [ ] HTML block store: site-wide blocks once per domain, pages byte-exact on read
+- [x] Wider snippet capture (snippets 4): description text, ratings, "was" and unit
+      prices, quantity tiers, shipping, variant selectors, included articles and
+      accessories (lists found by class or by a heading such as "Lieferumfang"); kept
+      for the size model, not read by the extraction yet
+- [x] HTML block store (`pos_shared/htmlblocks.py`): a page as skeleton + site-wide
+      blocks (scripts, styles, SVG, header, nav, footer of 2 KB+), a block stored from its
+      second page on a worker's domain; `RawStore.read_html` joins and checks the hash.
+      IKEA: 114 KB to 54 KB per page plus the shared blocks once
 - [x] Thumbnails (`crawl/thumbnails.py`, worker `fetch/thumbnails.py`): the page's main
       image (schema.org Product image, else og:image) as a `fetch_image` job under the
       image host's robots.txt and rate; a WebP of `thumbnail_px` (256) in raw kind
@@ -211,7 +219,9 @@ In this order, because capture is the part that cannot be repeated later:
 - [x] Source sampling (`sample_share`, `sample_key_pattern`) and `deploy/tools/probe_site.py`
 - [x] Sources import and export (`POST /api/admin/sources/import`, Sources page):
       all or nothing, with a dry run and optional discovery; sitemap jobs per source
-- [ ] Scheduled re-fetch of a sample (price and rating history)
+- [x] Scheduled re-fetch of a sample (price and rating history) and re-discovery of
+      new products (`crawl/revisit.py`, settings `refetch_share`, `refetch_interval_days`,
+      `rediscover_interval_days`; `source.discovered_at`)
 - [ ] Size model columns (offer, product, measurement; expand-only: `basis` and
       `net_or_gross` stay until a later release, the new `subject` and `mass_kind`
       are filled alongside), parsers and the LLM extraction schema

@@ -47,3 +47,5 @@ class WorkerSettings(BaseSettings):
     lease_check_s: float = 5.0
     request_timeout_s: float = 30.0
     cgroup_root: Path = Path("/sys/fs/cgroup")
+    # Local status page (statuspage.py): read-only, no secrets; 0 = off
+    status_port: int = 8099

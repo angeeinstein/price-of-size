@@ -229,6 +229,7 @@ def _source_view(s: Source) -> dict[str, Any]:
         "status": s.status,
         "config": s.config,
         "created_at": s.created_at,
+        "discovered_at": s.discovered_at,
     }
 
 

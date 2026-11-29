@@ -126,6 +126,9 @@ class Service:
         return logs
 
 
+STATUS_PORT = 8099  # pos_worker.statuspage (POS_WORKER_STATUS_PORT)
+
+
 class WorkerService(Service):
     component = "worker"
     stop_old_first = True
@@ -158,6 +161,8 @@ class WorkerService(Service):
             "Cmd": ["pos-worker"],
             "Labels": labels(self.settings, self.component, slot, version),
             "StopTimeout": self.settings.drain_timeout_s,
+            # the node's local status page (read-only); one worker runs at a time
+            "ExposedPorts": {f"{STATUS_PORT}/tcp": {}},
             "HostConfig": {
                 "Mounts": self._mounts(),
                 "RestartPolicy": {"Name": "unless-stopped"},
@@ -165,6 +170,7 @@ class WorkerService(Service):
                 "ShmSize": 1 << 30,  # Chromium needs a large /dev/shm
                 "LogConfig": LOG_CONFIG,
                 "NetworkMode": self._network_mode(),
+                "PortBindings": {f"{STATUS_PORT}/tcp": [{"HostPort": str(STATUS_PORT)}]},
             },
         }
         return cfg

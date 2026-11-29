@@ -138,6 +138,15 @@ async def run_once(
         log.exception("retrying blocked domains failed")
     try:
         async with sm() as session:
+            from pos_coordinator.crawl import revisit
+
+            res = await revisit.maybe_run(session)
+            out.update({k: v for k, v in res.items() if v})
+            await session.commit()
+    except Exception:
+        log.exception("re-discovery or re-fetch sample failed")
+    try:
+        async with sm() as session:
             from pos_coordinator.classify import embeddings
 
             out["embed_jobs"] = await embeddings.enqueue(session)

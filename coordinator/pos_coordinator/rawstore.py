@@ -18,10 +18,15 @@ import re
 import uuid
 from pathlib import Path
 
+import zstandard
+
+from pos_shared import htmlblocks
+
 log = logging.getLogger(__name__)
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-KINDS = ("snippets", "html", "dataset", "thumbnail")  # thumbnail: WebP, not zstd
+# thumbnail: WebP, not zstd; html_block: a site-wide block of pages (pos_shared.htmlblocks)
+KINDS = ("snippets", "html", "dataset", "thumbnail", "html_block")
 MARKER = ".pos-rawstore"
 SETTING_KEY = "_raw_store_id"  # internal row in the setting table (not a runtime switch)
 
@@ -107,6 +112,15 @@ class RawStore:
     def get(self, kind: str, sha256: str) -> bytes:
         self._require()
         return self.path_for(kind, sha256).read_bytes()
+
+    def read_html(self, sha256: str) -> bytes:
+        """A page's HTML as fetched: decompressed, and joined with its site-wide blocks
+        when it was stored as a skeleton (checked against the page's hash)."""
+        dz = zstandard.ZstdDecompressor()
+        data = dz.decompress(self.get("html", sha256))
+        if not htmlblocks.is_skeleton(data):
+            return data
+        return htmlblocks.join(data, lambda key: dz.decompress(self.get("html_block", key)))
 
 
 async def bind_to_database(sm, store: RawStore, adopt: bool = False) -> str:

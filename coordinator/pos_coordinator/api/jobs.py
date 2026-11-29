@@ -86,7 +86,7 @@ async def html_quota_ok(request: Request, session, quota_gb: float) -> bool:
         total = (
             await session.execute(
                 select(func.coalesce(func.sum(RawObject.size_bytes), 0)).where(
-                    RawObject.kind == "html"
+                    RawObject.kind.in_(("html", "html_block"))
                 )
             )
         ).scalar_one()
