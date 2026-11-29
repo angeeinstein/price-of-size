@@ -152,7 +152,7 @@ async def discover(
         if ds is None:
             continue
         if ds.robots_status in (None, "unreachable"):
-            ds.pending_discovery = sorted({*(ds.pending_discovery or []), source.name})
+            ds.pending_discovery = add_pending(ds.pending_discovery, source.name, new_only)
             # also after an earlier robots job ran out of attempts (dedup: at most one)
             await scheduler.ensure_robots_job(
                 session, domain, _base_url(cfg, domain) + "robots.txt"
@@ -208,12 +208,36 @@ async def _unfetched(session: AsyncSession, pages: list[str]) -> list[str]:
     return [u for n, u in by_key.items() if n not in known]
 
 
-async def resume(session: AsyncSession, domain: str, source_names: list[str]) -> None:
-    """robots.txt of `domain` arrived: queue its sitemaps for the sources waiting on it."""
+def pending(entries: list | None) -> dict[str, bool]:
+    """`domain_state.pending_discovery`: source name -> new pages only. An entry is a
+    name (a full discovery; rows from before scheduled re-discovery) or
+    {"source": name, "new_only": true}."""
+    out: dict[str, bool] = {}
+    for e in entries or []:
+        if isinstance(e, str):
+            name, new_only = e, False
+        elif isinstance(e, dict):
+            name, new_only = e.get("source"), bool(e.get("new_only"))
+        else:
+            continue
+        if isinstance(name, str) and name:
+            out[name] = out.get(name, True) and new_only  # a full one wins
+    return out
+
+
+def add_pending(entries: list | None, name: str, new_only: bool) -> list:
+    waiting = pending(entries)
+    waiting[name] = waiting.get(name, True) and new_only
+    return [{"source": n, "new_only": True} if no else n for n, no in sorted(waiting.items())]
+
+
+async def resume(session: AsyncSession, domain: str, entries: list) -> None:
+    """robots.txt of `domain` arrived: queue its sitemaps for the sources waiting on it
+    (`entries` as in `domain_state.pending_discovery`)."""
     ds = await session.get(DomainState, domain)
     if ds is None:
         return
-    for name in source_names:
+    for name, new_only in pending(entries).items():
         source = (
             await session.execute(select(Source).where(Source.name == name))
         ).scalar_one_or_none()
@@ -227,6 +251,7 @@ async def resume(session: AsyncSession, domain: str, source_names: list[str]) ->
             name,
             SITEMAP_PRIORITY,
             job_type="fetch_sitemap",
+            extra_payload={"new_only": True} if new_only else None,
             skip_done_within=SITEMAP_REFETCH,
         )
 
@@ -403,7 +428,7 @@ async def retry_pending_robots(session: AsyncSession) -> int:
     for ds in due:
         source = (
             await session.execute(
-                select(Source).where(Source.name.in_(ds.pending_discovery or [])).limit(1)
+                select(Source).where(Source.name.in_(list(pending(ds.pending_discovery)))).limit(1)
             )
         ).scalar_one_or_none()
         base = _base_url((source.config or {}) if source else {}, ds.domain)

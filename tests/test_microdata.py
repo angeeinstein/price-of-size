@@ -114,3 +114,44 @@ def test_hostile_markup_is_bounded():
         microdata.items([frag], microdata.MICRODATA)  # no exception, no hang
     (item,) = microdata.items([wide], microdata.MICRODATA)
     assert len(item["a"]) <= microdata.MAX_NODES
+
+
+WRAPPED = """
+<html lang="de"><body itemscope itemtype="https://schema.org/WebPage">
+  <nav itemprop="breadcrumb">Home / Garten</nav>
+  <div class="filler">{filler}</div>
+  <div itemscope itemtype="https://schema.org/Product">
+    <h1 itemprop="name">Gartenbank Eiche</h1>
+    <div itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+      <meta itemprop="price" content="249.00"><meta itemprop="priceCurrency" content="EUR">
+    </div>
+  </div>
+</body></html>
+"""
+
+
+def test_a_product_inside_a_page_scope_is_its_own_item():
+    """Codex: a Product scope without itemprop inside a WebPage scope is an item of its
+    own; neither the converter nor the capture may lose it under the page."""
+    page = WRAPPED.format(filler="Lorem ipsum " * 20000)  # the page scope is far too big
+    snip, ex = _extract(page)
+    assert len(snip["microdata"]) == 1 and snip["microdata"][0].startswith("<div itemscope")
+    assert ex.title == "Gartenbank Eiche"
+    assert float(ex.offers[0].price) == pytest.approx(249.0)
+    # and given the whole page scope, the converter still finds the product
+    fragment = (
+        '<div itemscope itemtype="https://schema.org/WebPage"><span itemprop="name">P</span>'
+        '<div itemscope itemtype="https://schema.org/Product"><b itemprop="name">G</b></div></div>'
+    )
+    found = microdata.items([fragment], microdata.MICRODATA)
+    assert [i.get("@type") for i in found] == ["WebPage", "Product"]
+
+
+def test_a_products_page_main_entity_is_captured_as_the_product():
+    page = WRAPPED.format(filler="x " * 50000).replace(
+        '<div itemscope itemtype="https://schema.org/Product">',
+        '<div itemprop="mainEntity" itemscope itemtype="https://schema.org/Product">',
+    )
+    snip, ex = _extract(page)
+    assert len(snip["microdata"]) == 1 and "mainEntity" in snip["microdata"][0]
+    assert ex.title == "Gartenbank Eiche"

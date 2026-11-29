@@ -109,7 +109,9 @@ def _add(obj: dict[str, Any], name: str, value: Any) -> None:
 
 
 def items(fragments: list[str], syntax: _Syntax) -> list[dict[str, Any]]:
-    """The top-level items of the captured fragments, as JSON-LD objects."""
+    """The independent items of the captured fragments, as JSON-LD objects: those not
+    inside another item, and those inside one without being its property (a Product
+    scope within a WebPage scope is its own item, not part of the page)."""
     out: list[dict[str, Any]] = []
     for frag in fragments:
         if not isinstance(frag, str) or not frag.strip():
@@ -121,7 +123,10 @@ def items(fragments: list[str], syntax: _Syntax) -> list[dict[str, Any]]:
         walk = _Walk(syntax)
         tops = [el for el in root.iter() if isinstance(el.tag, str) and syntax.is_item(el)]
         for el in tops:
-            # top level: not inside another item of the same fragment
+            if (el.get(syntax.prop_attr) or "").strip() == "":
+                out.append(walk.item(el))  # no property of anything: its own item
+                continue
+            # a property item: only kept when no item of the fragment holds it
             parent = el.getparent()
             nested = False
             while parent is not None and parent is not root:

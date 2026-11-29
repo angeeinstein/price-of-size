@@ -158,7 +158,8 @@ async def _follow_redirect(session: AsyncSession, job: Job, target: str) -> None
     if hops > MAX_REDIRECT_HOPS or not same_site(job.payload.get("url", ""), target):
         return
     extra = {"redirect_hops": hops}
-    for key in ("depth", "px"):  # a sitemap keeps its nesting depth, an image its size
+    # a sitemap or listing keeps its nesting depth and new-pages-only mode, an image its size
+    for key in ("depth", "px", "new_only"):
         if job.payload.get(key) is not None:
             extra[key] = job.payload[key]
     window = timedelta(days=1)

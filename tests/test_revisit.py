@@ -6,10 +6,11 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, update
 
 from pos_coordinator import runtime_settings
-from pos_coordinator.crawl import discovery, revisit
-from pos_coordinator.models import Job, Product, RawFetch, Source
+from pos_coordinator.crawl import discovery, feedback, revisit
+from pos_coordinator.models import DomainState, Job, Product, RawFetch, Source
 
 SHOP = "https://shop.example"
+PAGE_URLS = select(Job.payload["url"].astext).where(Job.type == "fetch_http")
 
 
 async def _fetched(s, url, days_ago):
@@ -72,6 +73,44 @@ async def test_rediscovery_queues_only_new_pages(sessionmaker):
         assert child["new_only"] is True
 
 
+async def test_new_only_survives_waiting_for_robots_and_redirects(sessionmaker):
+    """Codex: a re-discovery that waits for robots.txt, or whose sitemap redirects to
+    another host of the site, stays new-pages-only."""
+    async with sessionmaker() as s:
+        src = Source(name="shop", type="scraper", config={"domains": ["wait.example"]})
+        s.add(src)
+        await s.flush()
+        await discovery.discover(s, src, new_only=True)
+        ds = await s.get(DomainState, "wait.example")
+        assert ds.pending_discovery == [{"source": "shop", "new_only": True}]
+        assert discovery.pending(ds.pending_discovery) == {"shop": True}
+        # robots.txt arrives
+        ds.robots_status, ds.sitemaps = "rules", ["https://wait.example/sm.xml"]
+        await discovery.resume(s, "wait.example", ds.pending_discovery)
+        sitemap = (await s.execute(select(Job).where(Job.type == "fetch_sitemap"))).scalar_one()
+        assert sitemap.payload["new_only"] is True
+        # ...and redirects to the www host
+        await feedback._follow_redirect(s, sitemap, "https://www.wait.example/sm.xml")
+        moved = (
+            await s.execute(
+                select(Job.payload).where(
+                    Job.payload["url"].astext == "https://www.wait.example/sm.xml"
+                )
+            )
+        ).scalar_one()
+        assert moved["new_only"] is True
+
+
+def test_a_full_discovery_waiting_wins_over_a_new_only_one():
+    entries = discovery.add_pending(None, "a", True)
+    assert discovery.add_pending(entries, "a", False) == ["a"]
+    assert discovery.add_pending(["a"], "a", True) == ["a"]
+    assert discovery.pending(["a", {"source": "b", "new_only": True}, 7, {}]) == {
+        "a": False,
+        "b": True,
+    }
+
+
 async def test_rediscovery_can_be_switched_off(sessionmaker):
     async with sessionmaker() as s:
         s.add(
@@ -87,7 +126,8 @@ async def test_rediscovery_can_be_switched_off(sessionmaker):
         assert await revisit.rediscover(s, {**cfg, "rediscover_interval_days": 0}) == 0
 
 
-async def test_the_refetch_sample_is_fixed_and_waits_for_the_interval(sessionmaker):
+async def test_the_refetch_sample_is_fixed_and_waits_for_the_interval(sessionmaker, monkeypatch):
+    monkeypatch.setattr(revisit, "_refetch_after", "")
     async with sessionmaker() as s:
         s.add(Source(name="shop", type="scraper", config={}))
         s.add(Source(name="gone", type="scraper", config={}, status="deferred"))
@@ -114,3 +154,31 @@ async def test_the_refetch_sample_is_fixed_and_waits_for_the_interval(sessionmak
         await s.execute(update(Job).values(status="done", finished_at=datetime.now(UTC)))
         assert await revisit.refetch(s, cfg) == 0  # done within the interval
         assert await revisit.refetch(s, {**cfg, "refetch_share": 0}) == 0
+
+
+async def test_pages_that_cannot_be_queued_do_not_use_up_the_round(sessionmaker, monkeypatch):
+    """Codex: the cap counts pages actually queued; due pages whose jobs are running or
+    were skipped (robots.txt) must not hold the front of every round."""
+    monkeypatch.setattr(revisit, "_refetch_after", "")
+    monkeypatch.setattr(revisit, "MAX_REFETCH_PER_RUN", 10)
+    monkeypatch.setattr(revisit, "REFETCH_CHUNK", 10)
+    async with sessionmaker() as s:
+        s.add(Source(name="shop", type="scraper", config={}))
+        for i in range(60):
+            url = f"{SHOP}/p/{i:03d}"
+            s.add(Product(source="shop", url=url, title=str(i)))
+            await _fetched(s, url, 200)
+        await s.flush()
+        cfg = {**await runtime_settings.get_all(s), "refetch_share": 1.0}
+        assert await revisit.refetch(s, cfg) == 10
+        # those ten never get a newer fetch (disallowed meanwhile): their jobs end done
+        await s.execute(update(Job).values(status="done", finished_at=datetime.now(UTC)))
+        assert await revisit.refetch(s, cfg) == 10  # ten others, not nothing
+        assert await revisit.refetch(s, cfg) == 10
+        urls = (await s.execute(PAGE_URLS)).scalars().all()
+        assert len(set(urls)) == 30
+        # the rest, then the round wraps: the done ones are skipped, nothing is lost
+        for _ in range(4):
+            await revisit.refetch(s, cfg)
+        urls = (await s.execute(PAGE_URLS)).scalars().all()
+        assert len(set(urls)) == 60 and len(urls) == 60

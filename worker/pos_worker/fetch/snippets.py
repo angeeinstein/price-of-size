@@ -203,8 +203,8 @@ def capture(page: bytes | str, url: str | None = None) -> dict[str, Any]:
         render=lambda el: el.text or "",
     )
     out["app_state"] = _app_state(doc, budget)
-    collect("microdata", _outermost(doc.xpath("//*[@itemscope][@itemtype]")))
-    collect("rdfa", _outermost(doc.xpath("//*[@typeof]")))
+    collect("microdata", _items(doc.xpath("//*[@itemscope][@itemtype]"), "itemprop", "itemtype"))
+    collect("rdfa", _items(doc.xpath("//*[@typeof]"), "property", "typeof"))
     # Human-readable evidence
     collect(
         "breadcrumbs",
@@ -593,6 +593,37 @@ def _outermost(elements):
     """Drop elements nested in another element of the same list (avoid duplicates)."""
     chosen = set(elements)
     return [el for el in elements if not any(a in chosen for a in el.iterancestors())]
+
+
+_PAGE_TYPES = re.compile(
+    r"(?:^|[/#:\s])(?:WebPage|ItemPage|CollectionPage|WebSite|SearchResultsPage|AboutPage"
+    r"|ContactPage|CheckoutPage|ProfilePage|QAPage|FAQPage)(?:\s|$)"
+)
+_PRODUCT_TYPES = re.compile(
+    r"(?:^|[/#:\s])(?:Product|ProductGroup|IndividualProduct|ProductModel|SomeProducts)(?:\s|$)"
+)
+
+
+def _items(elements, prop_attr: str, type_attr: str):
+    """The microdata/RDFa items to keep: items that are not another item's property, and
+    products even when they are one (a page's mainEntity). A page-type scope (WebPage on
+    <body>) holding such an item is left out, so the snippet is the product, not the page;
+    nested ones are dropped as duplicates."""
+    cands = [
+        el
+        for el in elements
+        if not (el.get(prop_attr) or "").strip() or _PRODUCT_TYPES.search(el.get(type_attr) or "")
+    ]
+    chosen = set(cands)
+    cands = [
+        el
+        for el in cands
+        if not (
+            _PAGE_TYPES.search(el.get(type_attr) or "")
+            and any(d in chosen for d in el.iterdescendants())
+        )
+    ]
+    return _outermost(cands)
 
 
 def _innermost(elements):
