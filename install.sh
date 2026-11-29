@@ -507,6 +507,7 @@ install_node() {
     local env_hash; env_hash=$(sha256sum "$env_file" | cut -c1-16)
     run_container pos-worker "$img" --restart unless-stopped --init --shm-size 1g \
       --network "$net" --env-file "$env_file" --label "org.price-of-size.env=$env_hash" \
+      -p 8099:8099 \
       -v pos-worker-state:/var/lib/pos-worker --stop-timeout 120 --
     return
   fi

@@ -88,6 +88,11 @@ class Worker:
         embed.set_model_dir(settings.state_dir / "models")
         self.active: dict[uuid.UUID, ActiveJob] = {}
         self.exit_code = 0
+        # for the local status page
+        self.started_at = time.time()
+        self.last_heartbeat_ok: float | None = None
+        self.last_heartbeat_error: str | None = None
+        self.jobs_finished = 0
         self._stop = asyncio.Event()
         self._capacity_freed = asyncio.Event()
         self._result_ready = asyncio.Event()
@@ -126,6 +131,9 @@ class Worker:
         self._capacity_freed.set()
 
     async def run(self, drain_timeout_s: float = 60.0) -> int:
+        from pos_worker import statuspage
+
+        page = await statuspage.serve(self, self.settings.status_port)
         await self.ensure_enrolled()
         loops = [
             asyncio.create_task(self._heartbeat_loop(), name="heartbeat"),
@@ -155,6 +163,8 @@ class Worker:
                 log.warning("final flush failed; results stay spooled for the next start")
             await self.client.aclose()
             self.spool.close()
+            if page is not None:
+                page.close()
         return self.exit_code
 
     async def _release_unfinished(self, unfinished: list[ActiveJob]) -> None:
@@ -355,10 +365,13 @@ class Worker:
         while True:
             try:
                 await self.heartbeat_once()
+                self.last_heartbeat_ok, self.last_heartbeat_error = time.time(), None
             except IncompatibleCoordinator:
                 self.compatible = False
+                self.last_heartbeat_error = "incompatible API version"
                 log.error("coordinator refused our API version %s", API_VERSION)
             except (CoordinatorError, httpx.HTTPError) as e:
+                self.last_heartbeat_error = str(e)[:300]
                 log.warning("heartbeat failed: %s", e)
             except Exception:  # a loop must never die: log, then try again next round
                 log.exception("heartbeat failed unexpectedly")
@@ -468,6 +481,7 @@ class Worker:
             # result for the current attempt until the job is leased again.
             self.spool.add_result(str(job.id), job.attempt, result.model_dump(mode="json"))
             del self.active[job.id]
+            self.jobs_finished += 1
             self._result_ready.set()
             self._capacity_freed.set()
 

@@ -142,9 +142,11 @@ Next steps:
 - [x] Discovery: sitemaps (from robots.txt or explicit), indexes, gzip, per-source URL patterns
 - [x] API sources (`crawl/apisources.py`, `fetch_api` jobs): Wikidata SPARQL per class,
       paged; one fetch derives many products (`pos_shared/extract/wikidata.py`)
-- [ ] Discovery from category pages (links)
+- [x] Discovery from category pages (`listings`, `listing_url_pattern`; `fetch_listing`
+      jobs return a page's links; products by `product_url_pattern`, nested at most 8)
 - [ ] Browser fetching (Playwright) for pages without data over plain HTTP
-- [ ] Node dashboard (local web UI) and quiet hours; Raspberry Pi SD-card friendly spool
+- [x] Node status page (`pos_worker/statuspage.py`, port 8099, read-only, no secrets)
+- [ ] Quiet hours; Raspberry Pi SD-card friendly spool
 
 ### Phase 2: extraction and the derived layer
 

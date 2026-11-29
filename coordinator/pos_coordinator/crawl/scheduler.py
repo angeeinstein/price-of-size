@@ -33,11 +33,14 @@ from pos_shared.ids import uuid7
 
 log = logging.getLogger(__name__)
 
-FETCH_TYPES = ("fetch_http", "fetch_robots", "fetch_sitemap", "fetch_api", "fetch_image")
+FETCH_TYPES = (
+    "fetch_http", "fetch_robots", "fetch_sitemap", "fetch_api", "fetch_image", "fetch_listing",
+)  # fmt: skip
 BACKGROUND_TYPES = ("fetch_image",)  # leased only when pages leave room
 # API queries are governed by the API's usage policy, not robots.txt (see apisources)
 NOT_ROBOTS_GATED = ("fetch_robots", "fetch_api")
-PAGE_TYPES = ("fetch_http", "fetch_sitemap", "fetch_image")  # subject to robots.txt rules
+# subject to robots.txt rules
+PAGE_TYPES = ("fetch_http", "fetch_sitemap", "fetch_image", "fetch_listing")
 LOOKAHEAD_S = 60.0
 JITTER = 0.2  # slots are spaced interval * U(1 - JITTER, 1 + JITTER)
 ROBOTS_PRIORITY = 100

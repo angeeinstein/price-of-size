@@ -109,7 +109,12 @@ async def apply(
             resumed.append((ds.domain, list(ds.pending_discovery)))
             ds.pending_discovery = None
         target = r.output.get("redirect_to")
-        if job.type in ("fetch_http", "fetch_sitemap", "fetch_image") and isinstance(target, str):
+        if job.type in (
+            "fetch_http",
+            "fetch_sitemap",
+            "fetch_image",
+            "fetch_listing",
+        ) and isinstance(target, str):
             redirects.append((job, target))
     for job, target in redirects:
         await _follow_redirect(session, job, target)

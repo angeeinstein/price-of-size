@@ -54,6 +54,8 @@ SITEMAP_PRIORITY = 50  # after robots.txt, before pages
 MAX_SITEMAP_DEPTH = 4  # index -> index -> ... -> urlset
 SITEMAP_REFETCH = timedelta(hours=12)  # cycles and repeated indexes
 PAGE_REFETCH = timedelta(hours=20)  # one discovery round re-queues a page once a day
+LISTING = "fetch_listing"
+MAX_LISTING_DEPTH = 8  # category > subcategory > ... > page 2 of a listing
 
 
 class SourceConfigError(ValueError):
@@ -61,7 +63,12 @@ class SourceConfigError(ValueError):
 
 
 def validate_config(config: dict[str, Any]) -> dict[str, Any]:
-    for key in ("product_url_pattern", "sitemap_url_pattern", "sample_key_pattern"):
+    for key in (
+        "product_url_pattern",
+        "sitemap_url_pattern",
+        "sample_key_pattern",
+        "listing_url_pattern",
+    ):
         pattern = config.get(key)
         if pattern is None:
             continue
@@ -71,7 +78,7 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             re.compile(pattern)
         except re.error as e:
             raise SourceConfigError(f"{key}: {e}") from e
-    for key in ("sitemaps", "domains", "seeds", "allow_domains"):
+    for key in ("sitemaps", "domains", "seeds", "allow_domains", "listings"):
         value = config.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise SourceConfigError(f"{key} must be a list of strings")
@@ -162,11 +169,26 @@ async def discover(
         extra_payload={"new_only": True} if new_only else None,
         skip_done_within=SITEMAP_REFETCH,
     )
+    # category and listing pages, for shops without a sitemap: their links are followed
+    listings = await scheduler.enqueue_urls(
+        session,
+        list(cfg.get("listings", [])),
+        source.name,
+        SITEMAP_PRIORITY,
+        job_type=LISTING,
+        extra_payload={"depth": 0, **({"new_only": True} if new_only else {})},
+        skip_done_within=SITEMAP_REFETCH,
+    )
     seeds = list(cfg.get("seeds", []))
     if new_only:
         seeds = await _unfetched(session, seeds)
     p = await scheduler.enqueue_urls(session, seeds, source.name, int(cfg.get("priority", 0)))
-    return {"sitemaps": s.queued, "seeds": p.queued, "waiting_for_robots": waiting}
+    return {
+        "sitemaps": s.queued,
+        "listings": listings.queued,
+        "seeds": p.queued,
+        "waiting_for_robots": waiting,
+    }
 
 
 async def _unfetched(session: AsyncSession, pages: list[str]) -> list[str]:
@@ -219,7 +241,8 @@ async def process_results(
     sources: dict[str, Source | None] = {}
     for r in results:
         job = applied.get(r.job_id)
-        if job is None or job.type != "fetch_sitemap" or r.outcome != JobOutcome.done:
+        followed = ("fetch_sitemap", LISTING)
+        if job is None or job.type not in followed or r.outcome != JobOutcome.done:
             continue
         sha = (r.output or {}).get("evidence_sha256")
         if not sha or not store.exists("snippets", sha):
@@ -256,6 +279,9 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
 
     depth = int(job.payload.get("depth") or 0) + 1
     me = _normalized(job.payload["url"])
+    if job.type == LISTING:
+        await _follow_listing(session, job, evidence, cfg, name, same_site, depth, me)
+        return
     wanted = re.compile(cfg["sitemap_url_pattern"]) if cfg.get("sitemap_url_pattern") else None
     children = [
         u
@@ -294,6 +320,49 @@ async def _follow(session: AsyncSession, job: Job, evidence: dict, source: Sourc
         )
         log.info(
             "sitemap %s: %d pages queued (%d known)",
+            job.payload["url"],
+            report.queued,
+            report.duplicates,
+        )
+
+
+async def _follow_listing(
+    session: AsyncSession, job: Job, evidence: dict, cfg: dict, name, same_site, depth, me
+) -> None:
+    """A category or listing page: its links to products are queued as pages, its links
+    to more listings (subcategories, the next page: `listing_url_pattern`) as listings,
+    nested at most MAX_LISTING_DEPTH deep and each at most once per SITEMAP_REFETCH."""
+    links = [u for u in evidence.get("links", []) if same_site(u) and _normalized(u) != me]
+    product = re.compile(cfg["product_url_pattern"]) if cfg.get("product_url_pattern") else None
+    more = re.compile(cfg["listing_url_pattern"]) if cfg.get("listing_url_pattern") else None
+    share = cfg.get("sample_share")
+    key_pattern = re.compile(cfg["sample_key_pattern"]) if cfg.get("sample_key_pattern") else None
+    new_only = bool(job.payload.get("new_only"))
+    # without a product pattern a listing cannot tell products from other links
+    pages = [
+        u
+        for u in links
+        if product is not None and product.search(u) and in_sample(u, share, key_pattern)
+    ]
+    listings = [u for u in links if more is not None and more.search(u) and u not in pages]
+    if listings and depth <= MAX_LISTING_DEPTH:
+        await scheduler.enqueue_urls(
+            session,
+            listings,
+            name,
+            SITEMAP_PRIORITY,
+            job_type=LISTING,
+            extra_payload={"depth": depth, **({"new_only": True} if new_only else {})},
+            skip_done_within=SITEMAP_REFETCH,
+        )
+    if pages and new_only:
+        pages = await _unfetched(session, pages)
+    if pages:
+        report = await scheduler.enqueue_urls(
+            session, pages, name, int(cfg.get("priority", 0)), skip_done_within=PAGE_REFETCH
+        )
+        log.info(
+            "listing %s: %d pages queued (%d known)",
             job.payload["url"],
             report.queued,
             report.duplicates,

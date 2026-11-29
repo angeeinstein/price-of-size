@@ -149,6 +149,13 @@ grouped by its public address instead; keep the nodes of one site on one path.
 A node's group is recomputed at every heartbeat, so a change of these rules
 reaches nodes enrolled before it.
 
+### A node's own status page
+
+Every node shows a small read-only page on port 8099 (`http://<node>:8099/`, JSON at
+`/status.json`): running or not, connected to the coordinator, jobs, slots, the
+machine's CPUs and RAM, and the last log lines. No secrets and no controls (those stay
+in the panel). `POS_WORKER_STATUS_PORT=0` in the node's environment turns it off.
+
 ## The node agent
 
 Each coordinator and node runs a small **agent** container with access to the
@@ -317,6 +324,11 @@ index lists about 1,500 sitemaps for every country and catalogue, each up to 50 
 
 Before adding a shop, `deploy/tools/probe_site.py <host>…` shows its robots.txt,
 sitemaps and whether product pages carry structured data over plain HTTP.
+
+A shop without a sitemap is discovered from its category pages: `listings` are the
+entry pages, links matching `product_url_pattern` are fetched as products, and links
+matching `listing_url_pattern` (subcategories, the next page) as more category pages,
+nested at most 8 deep, each at most once in 12 hours.
 
 A shop that cannot be crawled for now is added with status **deferred** and the
 reason in its config, so the analysis knows which shops are missing and why, and a

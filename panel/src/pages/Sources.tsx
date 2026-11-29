@@ -17,10 +17,12 @@ const LIST_FIELDS = [
   { key: "domains", label: "Domains", hint: "One per line, e.g. www.shop.example: its robots.txt sitemaps are used." },
   { key: "seeds", label: "Seed pages", hint: "One per line: pages fetched directly (optional)." },
   { key: "allow_domains", label: "Other allowed hosts", hint: "One per line: product pages on other hosts than the sitemap's (optional)." },
+  { key: "listings", label: "Category pages", hint: "One per line, for shops without a sitemap: their links to products are fetched (needs a product URL pattern)." },
 ] as const;
 const TEXT_FIELDS = [
   { key: "product_url_pattern", label: "Product URL pattern", hint: "Regular expression; sitemap URLs matching it are fetched as product pages (empty: all).", placeholder: "/p/[^/]+-\\d+/?$" },
   { key: "sitemap_url_pattern", label: "Child sitemap pattern", hint: "Regular expression; which child sitemaps of an index to follow (empty: all).", placeholder: "prod-de-AT_\\d+\\.xml$" },
+  { key: "listing_url_pattern", label: "More category pages", hint: "Regular expression; links on category pages to follow as more category pages (subcategories, page 2).", placeholder: "/c/|[?&]page=\\d+" },
 ] as const;
 const REASONS = ["bot_block", "geo_block", "needs_browser", "no_sitemap", "site_down", "no_structured_data", "other"];
 const RETRY = ["browser", "egress_country", "category_discovery", "permission", "dataset", "later"];
@@ -171,6 +173,7 @@ function ConfigSummary({ config }: { config: Config }) {
   if (list("sitemaps").length) parts.push(["sitemaps", list("sitemaps").length === 1 ? list("sitemaps")[0] : `${list("sitemaps").length}`]);
   if (list("domains").length) parts.push(["domains", list("domains").join(", ")]);
   if (list("seeds").length) parts.push(["seeds", String(list("seeds").length)]);
+  if (list("listings").length) parts.push(["category pages", String(list("listings").length)]);
   if (config.product_url_pattern) parts.push(["products", String(config.product_url_pattern)]);
   if (config.sitemap_url_pattern) parts.push(["child sitemaps", String(config.sitemap_url_pattern)]);
   if (config.sample_share) parts.push(["sample", `${Math.round(Number(config.sample_share) * 100)}%`]);
@@ -312,10 +315,11 @@ export function SourcesPage() {
   const [discoveringAll, setDiscoveringAll] = useState(false);
   const discover = useMutation({
     mutationFn: (name: string) =>
-      api.post<{ sitemaps: number; seeds: number; waiting_for_robots: number }>(`/api/admin/sources/${encodeURIComponent(name)}/discover`),
+      api.post<{ sitemaps: number; listings?: number; seeds: number; waiting_for_robots: number }>(`/api/admin/sources/${encodeURIComponent(name)}/discover`),
     onSuccess: (r, name) => {
       const waiting = r.waiting_for_robots ? `; ${r.waiting_for_robots} domains wait for robots.txt, their sitemaps follow` : "";
-      say(name, `queued ${r.sitemaps} sitemaps, ${r.seeds} seeds${waiting}`);
+      const listings = r.listings ? `, ${r.listings} category pages` : "";
+      say(name, `queued ${r.sitemaps} sitemaps${listings}, ${r.seeds} seeds${waiting}`);
       qc.invalidateQueries({ queryKey: ["jobs"] }); },
     onError: (e, name) => say(name, e instanceof ApiError ? e.message : String(e)),
   });
