@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, Boxes, ChartScatter, Code, Euro, FolderTree, Globe, KeyRound, LayoutDashboard, ListChecks, LogOut,
+  Activity, Boxes, ChartScatter, CircleDollarSign, Code, Euro, FolderTree, Globe, KeyRound, LayoutDashboard, ListChecks, LogOut,
   Menu, Moon, Package, Settings, Sun, Users, X,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -21,6 +21,7 @@ const NAV = [
   { to: "/prices", label: "Price checks", icon: Euro },
   { to: "/parsers", label: "Parsers", icon: Code },
   { to: "/explorer", label: "Explorer", icon: ChartScatter },
+  { to: "/costs", label: "Costs", icon: CircleDollarSign },
   { to: "/releases", label: "Releases", icon: Package },
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/users", label: "Users", icon: Users, admin: true },

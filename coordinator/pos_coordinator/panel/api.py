@@ -29,6 +29,7 @@ from pos_coordinator.models import (
     DomainEvent,
     DomainState,
     Job,
+    LlmCall,
     Node,
     RawFetch,
     UserSession,
@@ -470,3 +471,108 @@ async def scatter(
     if agg.total >= 3 and agg.slope is not None:
         fit = {"slope": float(agg.slope), "intercept": float(agg.intercept)}
     return {"x": x, "n": len(points), "total": agg.total, "points": points, "fit": fit}
+
+
+def _best_measurement_sql(x: str) -> str:
+    """Every product with a price and the scalar: its most trustworthy measurement (no
+    implausibility flags; product > unknown > package), as in the scatter."""
+    return f"""
+        SELECT p.id, p.source, p.category_id, best.x
+        FROM product p
+        JOIN LATERAL (
+            SELECT {SCALARS[x]} AS x
+            FROM measurement m
+            WHERE m.product_id = p.id AND cardinality(m.flags) = 0
+              AND {SCALARS[x]} IS NOT NULL AND {SCALARS[x]} > 0
+            ORDER BY CASE m.basis WHEN 'product' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END,
+                     m.confidence DESC NULLS LAST
+            LIMIT 1
+        ) best ON true
+        WHERE p.canonical_price_eur > 0 AND (CAST(:source AS text) IS NULL OR p.source = :source)
+    """
+
+
+@router.get("/coverage")
+async def coverage(
+    viewer: CurrentViewer, session: Session, x: str = "mass", source: str | None = None
+):
+    """Products per size decade (floor of log10 of the scalar) and top-level category:
+    where the data is thick, where it is thin, and what to crawl next."""
+    if x not in SCALARS:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"x must be one of {list(SCALARS)}"
+        )
+    rows = (
+        await session.execute(
+            text(f"""
+        WITH pts AS ({_best_measurement_sql(x)})
+        SELECT coalesce(split_part(t.path, ' > ', 1), '') AS top,
+               floor(log(pts.x::numeric))::int AS decade,
+               count(*) AS n
+        FROM pts LEFT JOIN taxonomy_node t ON t.id = pts.category_id
+        GROUP BY 1, 2
+        ORDER BY 1, 2
+    """),
+            {"source": source},
+        )
+    ).all()
+    cells = [{"top": r.top or None, "decade": r.decade, "n": r.n} for r in rows]
+    return {"x": x, "total": sum(c["n"] for c in cells), "cells": cells}
+
+
+@router.get("/costs")
+async def costs(viewer: CurrentViewer, session: Session, days: int = 30):
+    """LLM spending: per day, and per stage and model over the period; the month and
+    its budget."""
+    days = max(1, min(days, 366))
+    since = func.now() - timedelta(days=days)
+    day = func.date_trunc("day", LlmCall.created_at)
+    per_day = (
+        await session.execute(
+            select(day, func.sum(LlmCall.cost_usd), func.count())
+            .where(LlmCall.created_at >= since)
+            .group_by(day)
+            .order_by(day)
+        )
+    ).all()
+    per_stage = (
+        await session.execute(
+            select(
+                LlmCall.stage,
+                LlmCall.model,
+                LlmCall.batch,
+                func.count(),
+                func.sum(LlmCall.input_tokens),
+                func.sum(LlmCall.output_tokens),
+                func.sum(LlmCall.cache_read_tokens),
+                func.sum(LlmCall.cost_usd),
+            )
+            .where(LlmCall.created_at >= since)
+            .group_by(LlmCall.stage, LlmCall.model, LlmCall.batch)
+            .order_by(func.sum(LlmCall.cost_usd).desc())
+        )
+    ).all()
+    b = await budget.status(session)
+    return {
+        "days": days,
+        "per_day": [{"day": d, "cost_usd": float(c or 0), "calls": n} for d, c, n in per_day],
+        "per_stage": [
+            {
+                "stage": stage,
+                "model": model,
+                "batch": batch,
+                "calls": n,
+                "input_tokens": int(i or 0),
+                "output_tokens": int(o or 0),
+                "cache_read_tokens": int(cr or 0),
+                "cost_usd": float(c or 0),
+            }
+            for stage, model, batch, n, i, o, cr, c in per_stage
+        ],
+        "month": {
+            "state": b.state,
+            "spent_usd": float(b.spent_month_usd),
+            "hard_cap_usd": float(b.hard_cap_usd),
+            "daily_allowance_usd": float(b.daily_allowance_usd),
+        },
+    }

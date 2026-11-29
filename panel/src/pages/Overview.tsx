@@ -49,6 +49,33 @@ function HourBars({ data }: { data: Overview["fetches_per_hour"] }) {
   );
 }
 
+const STATUS_ORDER = ["queued", "leased", "done", "failed", "cancelled"];
+const STATUS_TONE: Record<string, string> = { done: "text-ok", failed: "text-bad", leased: "text-accent" };
+
+/** One row per job type, a column per status: the queue at a glance. */
+function JobsPivot({ jobs }: { jobs: Overview["jobs"] }) {
+  const types = [...new Set(jobs.map((j) => j.type))].sort();
+  const statuses = STATUS_ORDER.filter((s) => jobs.some((j) => j.status === s))
+    .concat([...new Set(jobs.map((j) => j.status))].filter((s) => !STATUS_ORDER.includes(s)));
+  const n = (t: string, s: string) => jobs.find((j) => j.type === t && j.status === s)?.count ?? 0;
+  return (
+    <Table>
+      <thead><tr><Th>Type</Th>{statuses.map((s) => <Th key={s} className="text-right">{s === "leased" ? "running" : s}</Th>)}</tr></thead>
+      <tbody>
+        {types.map((t) => (
+          <Tr key={t}>
+            <Td className="font-medium">{t.replace(/^fetch_/, "")}</Td>
+            {statuses.map((s) => {
+              const v = n(t, s);
+              return <Td key={s} className={`text-right tabular-nums ${v ? STATUS_TONE[s] ?? "" : "text-line"}`}>{v ? v.toLocaleString() : "·"}</Td>;
+            })}
+          </Tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+}
+
 export function OverviewPage() {
   const o = useOverview();
   if (!o) return <div className="text-muted">Loading…</div>;
@@ -100,18 +127,7 @@ export function OverviewPage() {
         {o.jobs.length === 0 ? (
           <Empty>No jobs yet.</Empty>
         ) : (
-          <Table>
-            <thead><tr><Th>Type</Th><Th>Status</Th><Th className="text-right">Count</Th></tr></thead>
-            <tbody>
-              {o.jobs.map((j) => (
-                <Tr key={`${j.type}-${j.status}`}>
-                  <Td>{j.type}</Td>
-                  <Td><Badge tone={j.status === "failed" ? "bad" : j.status === "done" ? "ok" : "muted"}>{j.status}</Badge></Td>
-                  <Td className="text-right tabular-nums">{j.count.toLocaleString()}</Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
+          <JobsPivot jobs={o.jobs} />
         )}
       </Card>
     </>

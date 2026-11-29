@@ -108,6 +108,74 @@ export function ExplorerPage() {
             <Empty>No products with a price and a plausible {scalar.label.toLowerCase()} yet.</Empty>}
         </CardBody>
       </Card>
+      <Coverage x={x} source={source} unit={scalar.unit} label={scalar.label} />
     </>
+  );
+}
+
+type CoverageData = { x: string; total: number; cells: { top: string | null; decade: number; n: number }[] };
+
+function decadeLabel(e: number, unit: string) {
+  const v = 10 ** e;
+  const s = e >= -3 && e <= 4 ? String(v) : `1e${e}`;
+  return `${s} ${unit}`;
+}
+
+/** Products per size decade and top-level category: where the data is thick, where
+ *  thin, and which ends need other sources. Shading is logarithmic in the count. */
+function Coverage({ x, source, unit, label }: { x: string; source: string; unit: string; label: string }) {
+  const params = new URLSearchParams({ x, ...(source ? { source } : {}) });
+  const q = useQuery({ queryKey: ["coverage", x, source], queryFn: () => api.get<CoverageData>(`/api/panel/coverage?${params}`) });
+  const d = q.data;
+  if (!d) return null;
+  const decades = d.cells.map((c) => c.decade);
+  const lo = Math.min(...decades), hi = Math.max(...decades);
+  const cols = decades.length ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i) : [];
+  const tops = [...new Set(d.cells.map((c) => c.top ?? "unclassified"))].sort((a, b) =>
+    a === "unclassified" ? 1 : b === "unclassified" ? -1 : a.localeCompare(b));
+  const count = new Map(d.cells.map((c) => [`${c.top ?? "unclassified"}|${c.decade}`, c.n]));
+  const perDecade = cols.map((e) => d.cells.filter((c) => c.decade === e).reduce((a, c) => a + c.n, 0));
+  const max = Math.max(...d.cells.map((c) => c.n), 1);
+  const shade = (n: number) => (n ? 0.12 + 0.88 * (Math.log10(n + 1) / Math.log10(max + 1)) : 0);
+  return (
+    <Card className="mt-6">
+      <CardHeader title={`Coverage by ${label.toLowerCase()}`}
+        subtitle={`${d.total.toLocaleString()} products per size decade (columns) and top-level category (rows); empty cells are gaps`} />
+      {!cols.length ? <Empty>No products yet.</Empty> : (
+        <div className="overflow-x-auto p-4">
+          <table className="text-xs">
+            <thead>
+              <tr>
+                <th />
+                {cols.map((e) => <th key={e} className="whitespace-nowrap px-1 pb-1 text-right font-normal text-muted">{decadeLabel(e, unit)}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {tops.map((t) => (
+                <tr key={t}>
+                  <td className="max-w-[14rem] truncate pr-3 text-muted" title={t}>{t}</td>
+                  {cols.map((e) => {
+                    const n = count.get(`${t}|${e}`) ?? 0;
+                    return (
+                      <td key={e} className="p-0.5">
+                        <div className={`h-6 min-w-[2.75rem] rounded px-1 text-right leading-6 tabular-nums ${shade(n) > 0.6 ? "text-white" : ""}`}
+                          style={{ background: n ? `color-mix(in srgb, var(--accent) ${Math.round(shade(n) * 100)}%, transparent)` : undefined }}
+                          title={`${t}, ${decadeLabel(e, unit)} to ${decadeLabel(e + 1, unit)}: ${n.toLocaleString()}`}>
+                          {n ? n.toLocaleString() : <span className="text-line">·</span>}
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+              <tr>
+                <td className="pr-3 pt-1 font-medium">all</td>
+                {perDecade.map((n, i) => <td key={cols[i]} className="px-1 pt-1 text-right font-medium tabular-nums">{n.toLocaleString()}</td>)}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }

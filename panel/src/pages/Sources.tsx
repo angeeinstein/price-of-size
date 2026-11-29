@@ -9,63 +9,184 @@ import { Empty } from "@/components/ui/table";
 import { api, ApiError, type SourceRow } from "@/lib/api";
 import { useIsAdmin } from "@/lib/auth";
 
-const EXAMPLE = `{
-  "domains": ["www.example-shop.at"],
-  "product_url_pattern": "/p/[^/]+-\\\\d+/?$",
-  "sitemaps": [],
-  "seeds": [],
-  "priority": 0
-}`;
+type Config = Record<string, unknown>;
+
+const LIST_FIELDS = [
+  { key: "sitemaps", label: "Sitemaps", hint: "One per line. Sitemap indexes are followed; robots.txt sitemaps of the domains below are added." },
+  { key: "domains", label: "Domains", hint: "One per line, e.g. www.shop.example: its robots.txt sitemaps are used." },
+  { key: "seeds", label: "Seed pages", hint: "One per line: pages fetched directly (optional)." },
+  { key: "allow_domains", label: "Other allowed hosts", hint: "One per line: product pages on other hosts than the sitemap's (optional)." },
+] as const;
+const TEXT_FIELDS = [
+  { key: "product_url_pattern", label: "Product URL pattern", hint: "Regular expression; sitemap URLs matching it are fetched as product pages (empty: all).", placeholder: "/p/[^/]+-\\d+/?$" },
+  { key: "sitemap_url_pattern", label: "Child sitemap pattern", hint: "Regular expression; which child sitemaps of an index to follow (empty: all).", placeholder: "prod-de-AT_\\d+\\.xml$" },
+] as const;
+const REASONS = ["bot_block", "geo_block", "needs_browser", "no_sitemap", "site_down", "no_structured_data", "other"];
+const RETRY = ["browser", "egress_country", "category_discovery", "permission", "dataset", "later"];
+const KNOWN = new Set([...LIST_FIELDS.map((f) => f.key), ...TEXT_FIELDS.map((f) => f.key),
+  "priority", "sample_share", "sample_key_pattern", "deferred"]);
+
+const textarea = "w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent";
+const selectCls = "h-9 rounded-md border border-line bg-panel px-2 text-sm";
+
+function asList(v: unknown): string { return Array.isArray(v) ? v.join("\n") : ""; }
+function fromList(text: string): string[] { return text.split("\n").map((x) => x.trim()).filter(Boolean); }
+
+/** The source config as form fields; keys the form does not know are kept as they are. */
+function ScraperForm({ config, setConfig, deferred }: { config: Config; setConfig: (c: Config) => void; deferred: boolean }) {
+  const set = (key: string, value: unknown) => {
+    const next = { ...config };
+    if (value === undefined || value === "" || (Array.isArray(value) && value.length === 0)) delete next[key];
+    else next[key] = value;
+    setConfig(next);
+  };
+  const d = (config.deferred ?? {}) as Record<string, string>;
+  const setDeferral = (key: string, value: string) => {
+    const nd = { ...d, [key]: value };
+    if (!value) delete nd[key];
+    set("deferred", Object.keys(nd).length ? nd : undefined);
+  };
+  const others = Object.keys(config).filter((k) => !KNOWN.has(k));
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 md:grid-cols-2">
+        {LIST_FIELDS.map((f) => (
+          <div key={f.key}><Label>{f.label}</Label>
+            <textarea className={`${textarea} h-20`} aria-label={f.label} defaultValue={asList(config[f.key])}
+              onBlur={(e) => set(f.key, fromList(e.target.value))} />
+            <p className="mt-0.5 text-xs text-muted">{f.hint}</p>
+          </div>
+        ))}
+        {TEXT_FIELDS.map((f) => (
+          <div key={f.key}><Label>{f.label}</Label>
+            <Input className="font-mono text-xs" aria-label={f.label} placeholder={f.placeholder}
+              value={(config[f.key] as string) ?? ""} onChange={(e) => set(f.key, e.target.value)} />
+            <p className="mt-0.5 text-xs text-muted">{f.hint}</p>
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-3">
+        <div className="w-32"><Label>Sample share</Label>
+          <Input type="number" min={0.01} max={1} step={0.01} aria-label="Sample share" placeholder="all"
+            value={(config.sample_share as number | undefined) ?? ""}
+            onChange={(e) => set("sample_share", e.target.value === "" ? undefined : Number(e.target.value))} /></div>
+        <div className="min-w-0 flex-1"><Label>Sample by (pattern, optional)</Label>
+          <Input className="font-mono text-xs" aria-label="Sample key pattern" placeholder="-(\d{8})/?$ : the article number"
+            value={(config.sample_key_pattern as string) ?? ""} onChange={(e) => set("sample_key_pattern", e.target.value)} /></div>
+        <div className="w-24"><Label>Priority</Label>
+          <Input type="number" step={1} aria-label="Priority" value={(config.priority as number | undefined) ?? 0}
+            onChange={(e) => set("priority", e.target.value === "" || Number(e.target.value) === 0 ? undefined : Math.trunc(Number(e.target.value)))} /></div>
+      </div>
+      {deferred && (
+        <div className="rounded-md border border-warn/40 bg-warn/5 p-3">
+          <p className="mb-2 text-xs text-muted">Deferred: never crawled, but kept so the analysis knows which shops are missing and why.</p>
+          <div className="flex flex-wrap gap-3">
+            <div><Label>Reason</Label>
+              <select className={selectCls} aria-label="Reason" value={d.reason ?? ""} onChange={(e) => setDeferral("reason", e.target.value)}>
+                <option value="">choose…</option>{REASONS.map((r) => <option key={r} value={r}>{r.replace(/_/g, " ")}</option>)}
+              </select></div>
+            <div><Label>Retry with</Label>
+              <select className={selectCls} aria-label="Retry with" value={d.retry_with ?? ""} onChange={(e) => setDeferral("retry_with", e.target.value)}>
+                <option value="">–</option>{RETRY.map((r) => <option key={r} value={r}>{r.replace(/_/g, " ")}</option>)}
+              </select></div>
+            <div><Label>Checked on</Label>
+              <Input type="date" aria-label="Checked on" value={d.checked_on ?? ""} onChange={(e) => setDeferral("checked_on", e.target.value)} /></div>
+            <div className="min-w-0 flex-1"><Label>Note</Label>
+              <Input aria-label="Note" value={d.note ?? ""} onChange={(e) => setDeferral("note", e.target.value)} /></div>
+          </div>
+        </div>
+      )}
+      {others.length > 0 && <p className="text-xs text-muted">Also in the config (kept, edit as JSON): {others.join(", ")}</p>}
+    </div>
+  );
+}
 
 function SourceEditor({ source, onDone }: { source?: SourceRow; onDone: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState(source?.name ?? "");
-  const [config, setConfig] = useState(source ? JSON.stringify(source.config, null, 2) : EXAMPLE);
+  const [config, setConfig] = useState<Config>(source?.config ?? {});
   const [status, setStatus] = useState(source?.status ?? "active");
   const [type, setType] = useState(source?.type ?? "scraper");
+  const [asJson, setAsJson] = useState(type !== "scraper");
+  const [json, setJson] = useState(JSON.stringify(config, null, 2));
   const [error, setError] = useState<string | null>(null);
+  const parsed = (): Config => {
+    if (!asJson) return config;
+    let v: unknown;
+    try { v = JSON.parse(json); } catch { throw new Error("config is not valid JSON"); }
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("config must be a JSON object");
+    return v as Config;
+  };
+  const toggleJson = () => {
+    setError(null);
+    if (asJson) {
+      try { setConfig(parsed()); setAsJson(false); } catch (e) { setError((e as Error).message); }
+    } else { setJson(JSON.stringify(config, null, 2)); setAsJson(true); }
+  };
   const save = useMutation({
-    mutationFn: async () => {
-      let parsed: unknown;
-      try { parsed = JSON.parse(config); } catch { throw new Error("config is not valid JSON"); }
-      return api.put(`/api/admin/sources/${encodeURIComponent(name)}`, { type, status, config: parsed as Record<string, unknown> });
-    },
+    mutationFn: async () => api.put(`/api/admin/sources/${encodeURIComponent(name)}`, { type, status, config: parsed() }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["sources"] }); onDone(); },
     onError: (e) => setError(e instanceof ApiError || e instanceof Error ? e.message : String(e)),
   });
   return (
-    <CardBody className="space-y-3 border-b border-line">
-      <div className="flex flex-wrap gap-3">
-        <div className="w-full sm:w-64"><Label>Name</Label><Input value={name} disabled={!!source} onChange={(e) => setName(e.target.value)} /></div>
+    <CardBody className="space-y-3 border-b border-line bg-bg/40">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-full sm:w-64"><Label>Name</Label><Input value={name} disabled={!!source} onChange={(e) => setName(e.target.value)} placeholder="e.g. obi" /></div>
         <div><Label>Type</Label>
-          <select value={type} onChange={(e) => setType(e.target.value)} className="h-9 rounded-md border border-line bg-panel px-2 text-sm">
+          <select value={type} onChange={(e) => { setType(e.target.value); if (e.target.value !== "scraper" && !asJson) toggleJson(); }} className={selectCls}>
             {["scraper", "api"].map((t) => <option key={t}>{t}</option>)}
           </select>
         </div>
         <div><Label>Status</Label>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 rounded-md border border-line bg-panel px-2 text-sm">
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className={selectCls}>
             {["active", "paused", "disabled", "deferred"].map((s) => <option key={s}>{s}</option>)}
           </select>
         </div>
+        {type === "scraper" && (
+          <label className="ml-auto flex items-center gap-2 text-sm text-muted">
+            <input type="checkbox" checked={asJson} onChange={toggleJson} /> Edit as JSON
+          </label>
+        )}
       </div>
-      {status === "deferred" && (
-        <p className="text-xs text-muted">
-          Deferred: left out for now and never crawled, but kept so the analysis knows which shops are
-          missing and why. Add to the config, e.g. <code>"deferred": {"{"}"reason": "bot_block", "note":
-          "403 on robots.txt", "retry_with": "permission", "checked_on": "2026-11-28"{"}"}</code>. Reasons:
-          bot_block, geo_block, needs_browser, no_sitemap, site_down, no_structured_data, other.
-          Retry with: browser, egress_country, category_discovery, permission, dataset, later.
-        </p>
+      {asJson ? (
+        <div><Label>Config (JSON)</Label>
+          <textarea className={`${textarea} h-48`} value={json} onChange={(e) => setJson(e.target.value)} aria-label="Source config" /></div>
+      ) : (
+        <ScraperForm config={config} setConfig={setConfig} deferred={status === "deferred"} />
       )}
-      <div><Label>Config (JSON)</Label>
-        <textarea className="h-48 w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent"
-          value={config} onChange={(e) => setConfig(e.target.value)} aria-label="Source config" /></div>
       {error && <p className="text-sm text-bad">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        <Button onClick={() => save.mutate()} disabled={!name}>Save</Button>
+        <Button onClick={() => save.mutate()} disabled={!name || save.isPending}>Save</Button>
         <Button variant="outline" onClick={onDone}>Cancel</Button>
       </div>
     </CardBody>
+  );
+}
+
+/** A readable line per config instead of its JSON (which stays one click away). */
+function ConfigSummary({ config }: { config: Config }) {
+  const list = (k: string) => (Array.isArray(config[k]) ? (config[k] as string[]) : []);
+  const parts: [string, string][] = [];
+  if (list("sitemaps").length) parts.push(["sitemaps", list("sitemaps").length === 1 ? list("sitemaps")[0] : `${list("sitemaps").length}`]);
+  if (list("domains").length) parts.push(["domains", list("domains").join(", ")]);
+  if (list("seeds").length) parts.push(["seeds", String(list("seeds").length)]);
+  if (config.product_url_pattern) parts.push(["products", String(config.product_url_pattern)]);
+  if (config.sitemap_url_pattern) parts.push(["child sitemaps", String(config.sitemap_url_pattern)]);
+  if (config.sample_share) parts.push(["sample", `${Math.round(Number(config.sample_share) * 100)}%`]);
+  if (config.priority) parts.push(["priority", String(config.priority)]);
+  if (config.adapter) parts.push(["adapter", String(config.adapter)]);
+  return (
+    <div className="mt-2">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {parts.map(([k, v]) => (
+          <span key={k} className="min-w-0 max-w-full truncate"><span className="text-muted">{k}:</span> <span className="font-mono">{v}</span></span>
+        ))}
+      </div>
+      <details className="mt-1 text-xs">
+        <summary className="cursor-pointer text-muted hover:text-fg">config as JSON</summary>
+        <pre className="mt-1 max-h-48 overflow-auto rounded bg-bg p-2 text-muted">{JSON.stringify(config, null, 2)}</pre>
+      </details>
+    </div>
   );
 }
 
@@ -238,7 +359,7 @@ export function SourcesPage() {
                   <div className="flex items-center gap-2 font-medium">{s.name}
                     <Badge tone={s.status === "active" ? "ok" : s.status === "deferred" ? "warn" : "muted"}>{s.status}</Badge></div>
                   {s.status === "deferred" && <DeferralLine config={s.config} />}
-                  <pre className="mt-2 max-h-32 overflow-auto text-xs text-muted">{JSON.stringify(s.config, null, 2)}</pre>
+                  <ConfigSummary config={s.config} />
                   {msg[s.name] && <div className="mt-1 text-sm text-muted">{msg[s.name]}</div>}
                 </div>
                 {admin && (

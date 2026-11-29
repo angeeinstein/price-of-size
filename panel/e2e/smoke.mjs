@@ -34,7 +34,7 @@ try {
 
   const pages = {
     nodes: "Nodes", jobs: "Jobs and queue", domains: "Domains", sources: "Sources",
-    explorer: "Explorer", releases: "Releases", settings: "Settings", users: "Users",
+    explorer: "Explorer", costs: "Costs", releases: "Releases", settings: "Settings", users: "Users",
     account: "Account",
   };
   for (const [p, title] of Object.entries(pages)) {

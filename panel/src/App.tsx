@@ -6,6 +6,7 @@ import { AccountPage } from "@/pages/Account";
 import { CategoriesPage } from "@/pages/Categories";
 import { DomainsPage } from "@/pages/Domains";
 import { ExplorerPage } from "@/pages/Explorer";
+import { CostsPage } from "@/pages/Costs";
 import { JobsPage } from "@/pages/Jobs";
 import { LoginPage } from "@/pages/Login";
 import { NodesPage } from "@/pages/Nodes";
@@ -34,6 +35,7 @@ function Gate() {
           <Route path="/prices" element={<PricesPage />} />
           <Route path="/parsers" element={<ParsersPage />} />
           <Route path="/explorer" element={<ExplorerPage />} />
+          <Route path="/costs" element={<CostsPage />} />
           <Route path="/releases" element={<ReleasesPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/users" element={<UsersPage />} />
