@@ -256,6 +256,29 @@ async def list_jobs(
     ]
 
 
+@router.get("/jobs/failures")
+async def job_failures(viewer: CurrentViewer, session: Session):
+    """Failed jobs by type, domain and cause: what went wrong, and how often."""
+    return await queue.failure_groups(session)
+
+
+class RetryFailures(BaseModel):
+    model_config = {"extra": "forbid"}
+    type: str = Field(min_length=1, max_length=40)
+    domain: str | None = Field(None, max_length=255)
+    cause: str = Field(max_length=200)
+
+
+@router.post("/jobs/failures/retry")
+async def retry_failures(body: RetryFailures, admin: CurrentAdmin, session: Session):
+    n = await queue.retry_failed(session, body.type, body.domain, body.cause)
+    _audit(
+        session, admin, "jobs.retry_failed", body.domain, type=body.type, cause=body.cause, count=n
+    )
+    await session.commit()
+    return {"queued": n}
+
+
 class JobAction(BaseModel):
     action: str = Field(pattern="^(retry|cancel)$")
 

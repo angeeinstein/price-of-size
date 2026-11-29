@@ -48,6 +48,45 @@ function EnqueueUrls() {
   );
 }
 
+type FailureGroup = { type: string; domain: string | null; cause: string; count: number; last_at: string };
+
+/** Failed jobs by type, domain and cause; a whole group can be queued again (after a
+ *  fix, or once a shop is reachable again). */
+function Failures({ admin }: { admin: boolean }) {
+  const qc = useQueryClient();
+  const [msg, setMsg] = useState<string | null>(null);
+  const q = useQuery({ queryKey: ["jobs", "failures"], queryFn: () => api.get<FailureGroup[]>("/api/admin/jobs/failures"),
+    refetchInterval: 30_000 });
+  const retry = useMutation({
+    mutationFn: (g: FailureGroup) => api.post<{ queued: number }>("/api/admin/jobs/failures/retry",
+      { type: g.type, domain: g.domain, cause: g.cause }),
+    onSuccess: (r) => { setMsg(`${r.queued.toLocaleString()} jobs queued again`); qc.invalidateQueries({ queryKey: ["jobs"] }); },
+    onError: (e) => setMsg(e instanceof ApiError ? e.message : String(e)),
+  });
+  if (!q.data?.length) return null;
+  return (
+    <Card className="mb-6">
+      <CardHeader title="Failures by cause" subtitle={msg ?? "Failed jobs grouped by type, domain and the first line of the error (long ids shown as #)"} />
+      <Table>
+        <thead><tr><Th>Type</Th><Th>Domain</Th><Th>Cause</Th><Th className="text-right">Jobs</Th><Th>Last</Th><Th /></tr></thead>
+        <tbody>
+          {q.data.map((g) => (
+            <Tr key={`${g.type}|${g.domain}|${g.cause}`}>
+              <Td>{g.type.replace(/^fetch_/, "")}</Td>
+              <Td className="max-w-[12rem] truncate" title={g.domain ?? ""}>{g.domain ?? "—"}</Td>
+              <Td className="min-w-[12rem] max-w-md"><code className="break-words text-xs text-muted">{g.cause || "(no message)"}</code></Td>
+              <Td className="text-right tabular-nums">{g.count.toLocaleString()}</Td>
+              <Td className="whitespace-nowrap text-muted">{fmtAgo(g.last_at)}</Td>
+              <Td>{admin && <Button size="sm" variant="outline" disabled={retry.isPending}
+                onClick={() => { if (confirm(`Queue ${g.count.toLocaleString()} failed ${g.type} jobs again?`)) retry.mutate(g); }}>Retry these</Button>}</Td>
+            </Tr>
+          ))}
+        </tbody>
+      </Table>
+    </Card>
+  );
+}
+
 export function JobsPage() {
   const admin = useIsAdmin();
   const qc = useQueryClient();
@@ -83,6 +122,7 @@ export function JobsPage() {
         </Table>
       </Card>
       {admin && <div className="mb-6"><EnqueueUrls /></div>}
+      <Failures admin={admin} />
       <Card>
         <CardHeader title="Jobs" action={
           <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status filter"

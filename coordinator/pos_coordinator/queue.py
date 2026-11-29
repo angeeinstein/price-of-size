@@ -296,3 +296,45 @@ async def queue_stats(session: AsyncSession) -> list[dict[str, Any]]:
         select(Job.type, Job.status, func.count()).group_by(Job.type, Job.status)
     )
     return [{"type": t, "status": s, "count": c} for t, s, c in rows.all()]
+
+
+# The cause of a failure, for grouping: the first line of the error, long numbers and
+# hex ids masked, so "http_status:404" groups and one page id does not split a group.
+_CAUSE_SQL = (
+    "left(regexp_replace(split_part(coalesce(last_error, ''), E'\\n', 1),"
+    " '[0-9a-fA-F]{12,}|[0-9]{5,}', '#', 'g'), 160)"
+)
+
+
+async def failure_groups(session: AsyncSession, limit: int = 100) -> list[dict[str, Any]]:
+    """Failed jobs grouped by type, domain and cause, largest groups first."""
+    rows = await session.execute(
+        text(
+            f"""
+            SELECT type, domain, {_CAUSE_SQL} AS cause, count(*) AS n, max(updated_at) AS last
+            FROM job WHERE status = 'failed'
+            GROUP BY 1, 2, 3 ORDER BY n DESC, last DESC LIMIT :limit
+            """
+        ),
+        {"limit": limit},
+    )
+    return [
+        {"type": t, "domain": d, "cause": c, "count": n, "last_at": last}
+        for t, d, c, n, last in rows.all()
+    ]
+
+
+async def retry_failed(session: AsyncSession, type_: str, domain: str | None, cause: str) -> int:
+    """Queue one failure group again (as a single job's Retry does): attempts start over."""
+    result = await session.execute(
+        text(
+            f"""
+            UPDATE job SET status = 'queued', attempts = 0, not_before = now(),
+                           finished_at = NULL, updated_at = now()
+            WHERE status = 'failed' AND type = :type
+              AND domain IS NOT DISTINCT FROM :domain AND {_CAUSE_SQL} = :cause
+            """
+        ),
+        {"type": type_, "domain": domain, "cause": cause},
+    )
+    return result.rowcount or 0
