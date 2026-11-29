@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 JOB_TYPE = "fetch_image"
 REFETCH = timedelta(days=365)
 IMAGE_PRIORITY_FLOOR = -100
+BACKFILL_PAGE = 5000
 
 
 async def process_results(
@@ -136,8 +137,8 @@ async def backfill(
     (offer.image_url), within `thumbnail_share`, not fetched in the last year.
     `valid_only`: only products with a canonical price and a plausible measurement,
     the ones the analysis uses. Pages come first (images queue below them)."""
-    where = ["o.image_url IS NOT NULL"]
-    params: dict[str, Any] = {"limit": limit}
+    where = ["o.image_url IS NOT NULL", "o.image_url > :after"]
+    params: dict[str, Any] = {"page": BACKFILL_PAGE}
     if source:
         where.append("o.source = :source")
         params["source"] = source
@@ -146,26 +147,36 @@ async def backfill(
             "p.canonical_price_eur IS NOT NULL AND EXISTS (SELECT 1 FROM measurement m "
             "WHERE m.product_id = p.id AND cardinality(m.flags) = 0)"
         )
-    rows = (
-        await session.execute(
-            text(
-                f"""
-            SELECT DISTINCT ON (o.image_url) o.image_url, o.source, o.url
-            FROM offer o JOIN product p ON p.id = o.product_id
-            WHERE {" AND ".join(where)}
-            ORDER BY o.image_url, o.observed_on DESC
-            LIMIT :limit
-        """
-            ),
-            params,
-        )
-    ).all()
-    candidates = [r for r in rows if in_share(r.url or r.image_url, cfg.thumbnail_share)]
-    fetched: set[str] = set()
-    for i in range(0, len(candidates), 5000):
-        fetched |= await fetched_recently(session, [r.image_url for r in candidates[i : i + 5000]])
-    missing = [r for r in candidates if _normalized(r.image_url) not in fetched]
-    report = {"offers_with_image": len(rows), "in_share": len(candidates), "missing": len(missing)}
+    query = text(
+        f"""
+        SELECT DISTINCT ON (o.image_url) o.image_url, o.source, o.url
+        FROM offer o JOIN product p ON p.id = o.product_id
+        WHERE {" AND ".join(where)}
+        ORDER BY o.image_url, o.observed_on DESC
+        LIMIT :page
+    """
+    )
+    # Page through all addresses (by address), so `limit` counts missing thumbnails,
+    # not addresses looked at: a second backfill reaches past what the first one queued.
+    scanned, in_share_n, missing, after = 0, 0, [], ""
+    while len(missing) < limit:
+        rows = (await session.execute(query, {**params, "after": after})).all()
+        if not rows:
+            break
+        after = rows[-1].image_url
+        scanned += len(rows)
+        candidates = [r for r in rows if in_share(r.url or r.image_url, cfg.thumbnail_share)]
+        in_share_n += len(candidates)
+        images = [r.image_url for r in candidates]
+        fetched = await fetched_recently(session, images)
+        waiting = await _queued(session, images)  # queued already: not missing twice
+        missing += [
+            r
+            for r in candidates
+            if (n := _normalized(r.image_url)) not in fetched and n not in waiting
+        ]
+    missing = missing[:limit]
+    report = {"offers_with_image": scanned, "in_share": in_share_n, "missing": len(missing)}
     if dry_run:
         return report | {"queued": 0}
     by_source: dict[str, list[str]] = {}
@@ -199,6 +210,19 @@ def _normalized(url: str) -> str | None:
         return urls.normalize(url)
     except urls.BadUrl:
         return None
+
+
+async def _queued(session: AsyncSession, images: list[str]) -> set[str]:
+    """Image URLs (normalised) with a queued or running image job."""
+    keys = {f"{JOB_TYPE}:{urls.dedup_key(n)}": n for u in images if (n := _normalized(u))}
+    if not keys:
+        return set()
+    rows = await session.execute(
+        select(Job.dedup_key).where(
+            Job.dedup_key.in_(list(keys)), Job.status.in_(("queued", "leased"))
+        )
+    )
+    return {keys[k] for k in rows.scalars()}
 
 
 async def fetched_recently(session: AsyncSession, images: list[str]) -> set[str]:

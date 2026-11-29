@@ -164,3 +164,47 @@ def test_the_page_image_reaches_the_extraction():
     ex = extract_evidence({"snippets": {"main_image": "https://cdn.example/a.jpg"}})
     assert ex.image_url == "https://cdn.example/a.jpg"
     assert extract_evidence({"snippets": {"main_image": "javascript:x"}}).image_url is None
+
+
+async def test_a_one_job_lease_goes_to_a_page(sessionmaker):
+    async with sessionmaker() as s:
+        n = await _node(s)
+        await _ready(s, ["https://a.example/p/1"], "shop")
+        await _ready(s, ["https://img.example/1.jpg"], "shop", job_type="fetch_image", priority=-1)
+        h = await scheduler.lease_fetch(s, n, ["fetch_http", "fetch_image"], 1, await _cfg(s))
+        assert [x.job.type for x in h] == ["fetch_http"]
+
+
+async def test_pages_and_images_of_one_host_share_its_batch_cap(sessionmaker):
+    async with sessionmaker() as s:
+        n = await _node(s)
+        await _ready(s, [f"https://shop.example/p/{i}" for i in range(20)], "shop")
+        imgs = [f"https://shop.example/img/{i}.jpg" for i in range(20)]
+        await _ready(s, imgs, "shop", job_type="fetch_image", priority=-1)
+        await _ready(s, [f"https://b.example/p/{i}" for i in range(20)], "b")
+        h = await scheduler.lease_fetch(s, n, ["fetch_http", "fetch_image"], 30, await _cfg(s))
+        on_shop = [x for x in h if x.job.domain == "shop.example"]
+        assert len(on_shop) <= scheduler.MAX_BATCH_PER_DOMAIN
+
+
+async def test_backfill_reaches_past_what_it_looked_at_before(admin, sessionmaker, monkeypatch):
+    monkeypatch.setattr(thumbnails, "BACKFILL_PAGE", 2)
+    async with sessionmaker() as s:
+        for i in range(6):
+            await _product(s, 10 + i, f"https://cdn.example/{i}.jpg")
+        for i in range(3):  # the first addresses were fetched already
+            s.add(
+                RawFetch(
+                    id=uuid.uuid4(),
+                    url=f"https://cdn.example/{i}.jpg",
+                    mode="image",
+                    status=200,
+                    fetched_at=datetime.now(UTC),
+                    source="shop",
+                )
+            )
+        await s.commit()
+    r = await admin.post("/api/admin/thumbnails/backfill", json={"limit": 2})
+    assert r.json()["queued"] == 2  # 3.jpg and 4.jpg, beyond the first pages
+    r = await admin.post("/api/admin/thumbnails/backfill", json={"limit": 2})
+    assert r.json()["queued"] == 1  # 5.jpg (3 and 4 are queued now, not missing twice)

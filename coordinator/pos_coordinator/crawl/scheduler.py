@@ -277,17 +277,20 @@ async def lease_fetch(
     # lease and images would wait for the end of the crawl even with idle slots.
     pages = [t for t in types if t not in BACKGROUND_TYPES]
     background = [t for t in types if t in BACKGROUND_TYPES]
-    page_cap = max_jobs - max(1, max_jobs // 4) if background else max_jobs
-    handouts = await _lease_pass(session, node, group, pages, page_cap, now, horizon, cfg)
+    # (rounded down: a lease of one to three jobs keeps them all for pages)
+    page_cap = max_jobs - max_jobs // 4 if background else max_jobs
+    served: dict[str, int] = {}  # jobs per domain in this lease, across the passes
+    handouts = await _lease_pass(session, node, group, pages, page_cap, now, horizon, cfg, served)
     if background:
         pages_capped = len(handouts) >= page_cap
         room = max_jobs - len(handouts)
-        handouts += await _lease_pass(session, node, group, background, room, now, horizon, cfg)
+        handouts += await _lease_pass(
+            session, node, group, background, room, now, horizon, cfg, served
+        )
         if pages_capped and len(handouts) < max_jobs:  # room the images did not use
-            served = {h.job.domain for h in handouts}
             room = max_jobs - len(handouts)
             handouts += await _lease_pass(
-                session, node, group, pages, room, now, horizon, cfg, skip=served
+                session, node, group, pages, room, now, horizon, cfg, served
             )
     return handouts
 
@@ -301,8 +304,10 @@ async def _lease_pass(
     now: datetime,
     horizon: datetime,
     cfg: CrawlConfig,
-    skip: set[str] | None = None,
+    served: dict[str, int],
 ) -> list[Handout]:
+    """`served`: jobs each domain got in this lease so far (updated): one domain never
+    gets more than MAX_BATCH_PER_DOMAIN per lease, pages and images together."""
     if not types or max_jobs <= 0:
         return []
     # Domains that cannot be served right now (robots.txt pending, first fetch in
@@ -370,11 +375,13 @@ async def _lease_pass(
     for domain in candidates:
         if len(handouts) >= max_jobs:
             break
-        if skip and domain in skip:  # served in this lease already (its batch cap)
+        allowance = MAX_BATCH_PER_DOMAIN - served.get(domain, 0)
+        if allowance <= 0:
             continue
-        handouts += await _lease_domain(
-            session, node, domain, group, types, max_jobs - len(handouts), now, horizon, cfg
-        )
+        room = min(max_jobs - len(handouts), allowance)
+        got = await _lease_domain(session, node, domain, group, types, room, now, horizon, cfg)
+        served[domain] = served.get(domain, 0) + len(got)
+        handouts += got
     return handouts
 
 
