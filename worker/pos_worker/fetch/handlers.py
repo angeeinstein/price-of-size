@@ -136,29 +136,45 @@ class _DomainGate:
         self._locks: dict[str, asyncio.Lock] = {}
         self._open: dict[str, asyncio.Semaphore] = {}
         self._last: dict[str, float] = {}
+        self._users: dict[str, int] = {}  # jobs inside _gated_fetch for the domain
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def _same_loop(self) -> None:
         loop = asyncio.get_running_loop()
         if self._loop is not loop:  # locks are loop-bound (tests run several loops)
-            self._locks, self._open, self._last, self._loop = {}, {}, {}, loop
-        if len(self._locks) > 5000:  # forget idle domains
-            for d in [d for d, lk in self._locks.items() if not lk.locked()]:
-                if not self._open[d].locked():
-                    self._locks.pop(d, None)
-                    self._open.pop(d, None)
-                    self._last.pop(d, None)
+            self._locks, self._open, self._last, self._users = {}, {}, {}, {}
+            self._loop = loop
+
+    def _forget_idle(self) -> None:
+        """Bounded memory: drop domains no job is using and none started recently
+        (their spacing has run out anyway)."""
+        if len(self._locks) <= MAX_GATE_DOMAINS:
+            return
+        cutoff = asyncio.get_running_loop().time() - IDLE_FORGET_S
+        for d in [d for d in self._locks if not self._users.get(d)]:
+            if self._last.get(d, 0.0) < cutoff:
+                for table in (self._locks, self._open, self._last, self._users):
+                    table.pop(d, None)
+
+    @contextlib.asynccontextmanager
+    async def use(self, domain: str):
+        """The domain's gate state, kept while this job needs it."""
+        self._same_loop()
+        self._forget_idle()
+        self._users[domain] = self._users.get(domain, 0) + 1
+        self._locks.setdefault(domain, asyncio.Lock())
+        self._open.setdefault(domain, asyncio.Semaphore(MAX_IN_FLIGHT_PER_DOMAIN))
+        try:
+            yield
+        finally:
+            self._users[domain] -= 1
 
     def lock(self, domain: str) -> asyncio.Lock:
         """Held while waiting for the next start time, not during the request."""
-        self._same_loop()
-        self._open.setdefault(domain, asyncio.Semaphore(MAX_IN_FLIGHT_PER_DOMAIN))
-        return self._locks.setdefault(domain, asyncio.Lock())
+        return self._locks[domain]
 
     def in_flight(self, domain: str) -> asyncio.Semaphore:
-        self._same_loop()
-        self._locks.setdefault(domain, asyncio.Lock())
-        return self._open.setdefault(domain, asyncio.Semaphore(MAX_IN_FLIGHT_PER_DOMAIN))
+        return self._open[domain]
 
     async def wait(self, domain: str, interval_s: float) -> None:
         loop = asyncio.get_running_loop()
@@ -175,6 +191,8 @@ _GATE = _DomainGate()
 # this floor only guards against a missing or broken one (20 requests per second).
 MIN_INTERVAL_S = 0.05
 MAX_IN_FLIGHT_PER_DOMAIN = 8
+MAX_GATE_DOMAINS = 5000  # above this many, idle domains are forgotten
+IDLE_FORGET_S = 60.0
 
 
 async def _gated_fetch(job: api.LeasedJob, url: str, max_bytes: int, **fetch_kw):
@@ -185,7 +203,7 @@ async def _gated_fetch(job: api.LeasedJob, url: str, max_bytes: int, **fetch_kw)
         await asyncio.sleep(min(delay, MAX_DELAY_S))
     interval = max(float(job.payload.get("interval_s") or 0), MIN_INTERVAL_S)
     breaker.release_if_unblocked(domain, job.payload)
-    async with _GATE.in_flight(domain):
+    async with _GATE.use(domain), _GATE.in_flight(domain):
         if breaker.paused(domain):
             return None
         async with contextlib.AsyncExitStack() as slot:

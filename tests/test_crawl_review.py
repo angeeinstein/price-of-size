@@ -196,6 +196,41 @@ async def test_a_request_waiting_for_its_turn_respects_a_new_pause(monkeypatch):
     assert sent == ["https://pause.example/0"] and results[1] is None
 
 
+async def test_gate_state_of_a_busy_domain_is_never_forgotten(monkeypatch):
+    """Past the domain limit, idle domains are dropped, but not one with requests open
+    (its spacing and in-flight cap would start over)."""
+    from pos_worker.fetch import breaker
+
+    breaker.reset()
+    gate = fetch_handlers._DomainGate()
+    monkeypatch.setattr(fetch_handlers, "_GATE", gate)
+    monkeypatch.setattr(fetch_handlers, "MAX_GATE_DOMAINS", 2)
+    monkeypatch.setattr(fetch_handlers, "IDLE_FORGET_S", 0.0)
+    release = asyncio.Event()
+
+    async def held_fetch(client, url, max_bytes=0):
+        if "busy" in url:
+            await release.wait()
+        return fetch_handlers.http.Response(url=url, status=200)
+
+    class Job:
+        def __init__(self, url):
+            self.payload = {"url": url, "delay_s": 0, "interval_s": 0.05}
+
+    monkeypatch.setattr(fetch_handlers.http, "fetch", held_fetch)
+    busy = asyncio.create_task(
+        fetch_handlers._gated_fetch(Job("https://busy.example/1"), "https://busy.example/1", 10)
+    )
+    await asyncio.sleep(0.05)
+    sem = gate.in_flight("busy.example")
+    for i in range(4):  # idle domains push the table over its limit
+        u = f"https://idle{i}.example/"
+        await fetch_handlers._gated_fetch(Job(u), u, 10)
+    assert gate.in_flight("busy.example") is sem and "idle0.example" not in gate._locks
+    release.set()
+    await busy
+
+
 # --- with the database -------------------------------------------------------------
 
 
