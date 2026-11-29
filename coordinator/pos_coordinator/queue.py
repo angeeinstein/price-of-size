@@ -300,10 +300,11 @@ async def queue_stats(session: AsyncSession) -> list[dict[str, Any]]:
 
 # The cause of a failure, for grouping: the first line of the error, long numbers and
 # hex ids masked, so "http_status:404" groups and one page id does not split a group.
-_CAUSE_SQL = (
-    "left(regexp_replace(split_part(coalesce(last_error, ''), E'\\n', 1),"
-    " '[0-9a-fA-F]{12,}|[0-9]{5,}', '#', 'g'), 160)"
-)
+def _cause_sql(prefix: str = "") -> str:
+    return (
+        f"left(regexp_replace(split_part(coalesce({prefix}last_error, ''), E'\\n', 1),"
+        " '[0-9a-fA-F]{12,}|[0-9]{5,}', '#', 'g'), 160)"
+    )
 
 
 async def failure_groups(session: AsyncSession, limit: int = 100) -> list[dict[str, Any]]:
@@ -311,7 +312,7 @@ async def failure_groups(session: AsyncSession, limit: int = 100) -> list[dict[s
     rows = await session.execute(
         text(
             f"""
-            SELECT type, domain, {_CAUSE_SQL} AS cause, count(*) AS n, max(updated_at) AS last
+            SELECT type, domain, {_cause_sql()} AS cause, count(*) AS n, max(updated_at) AS last
             FROM job WHERE status = 'failed'
             GROUP BY 1, 2, 3 ORDER BY n DESC, last DESC LIMIT :limit
             """
@@ -325,16 +326,40 @@ async def failure_groups(session: AsyncSession, limit: int = 100) -> list[dict[s
 
 
 async def retry_failed(session: AsyncSession, type_: str, domain: str | None, cause: str) -> int:
-    """Queue one failure group again (as a single job's Retry does): attempts start over."""
+    """Queue one failure group again (as a single job's Retry does): attempts start over.
+    One job per dedup key (a URL that failed in two rounds has two failed jobs), and none
+    whose key already has a queued or running job: at most one active job per key."""
     result = await session.execute(
         text(
             f"""
             UPDATE job SET status = 'queued', attempts = 0, not_before = now(),
                            finished_at = NULL, updated_at = now()
-            WHERE status = 'failed' AND type = :type
-              AND domain IS NOT DISTINCT FROM :domain AND {_CAUSE_SQL} = :cause
+            WHERE id IN (
+                SELECT DISTINCT ON (coalesce(j.dedup_key, j.id::text)) j.id
+                FROM job j
+                WHERE j.status = 'failed' AND j.type = :type
+                  AND j.domain IS NOT DISTINCT FROM :domain AND {_cause_sql("j.")} = :cause
+                  AND (j.dedup_key IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM job a
+                      WHERE a.dedup_key = j.dedup_key AND a.status IN ('queued', 'leased')))
+                ORDER BY coalesce(j.dedup_key, j.id::text), j.updated_at DESC
+            )
             """
         ),
         {"type": type_, "domain": domain, "cause": cause},
     )
     return result.rowcount or 0
+
+
+async def active_duplicate(session: AsyncSession, job: Job) -> bool:
+    """Whether another job with the same dedup key is queued or running."""
+    if job.dedup_key is None:
+        return False
+    found = await session.execute(
+        select(Job.id)
+        .where(
+            Job.dedup_key == job.dedup_key, Job.status.in_(("queued", "leased")), Job.id != job.id
+        )
+        .limit(1)
+    )
+    return found.first() is not None

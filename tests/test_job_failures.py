@@ -56,3 +56,35 @@ async def test_retry_failures_rejects_unknown_fields(admin):
         "/api/admin/jobs/failures/retry", json={"type": "x", "cause": "", "status": "done"}
     )
     assert r.status_code == 422
+
+
+async def test_a_retry_queues_one_job_per_url_and_none_already_active(admin, sessionmaker):
+    """Codex: a URL that failed in two rounds has two failed jobs with one dedup key;
+    at most one job per key may be active, so a group retry takes one of them, and none
+    for a key that already has a queued job. A single Retry refuses that case too."""
+    ids = (
+        await admin.post(
+            "/api/admin/jobs",
+            json={"jobs": [{"type": "fetch_page", "domain": "a.example"}] * 4},
+        )
+    ).json()["ids"]
+    await _fail(sessionmaker, ids[:3], "timeout")  # ids[3] stays queued, with key k2
+    async with sessionmaker() as s:
+        for i, key in enumerate(["k1", "k1", "k2", "k2"]):
+            await s.execute(update(Job).where(Job.id == ids[i]).values(dedup_key=key))
+        await s.commit()
+    r = await admin.post(
+        "/api/admin/jobs/failures/retry",
+        json={"type": "fetch_page", "domain": "a.example", "cause": "timeout"},
+    )
+    assert r.status_code == 200 and r.json() == {"queued": 1}  # one of the k1 pair
+    async with sessionmaker() as s:
+        rows = (await s.execute(select(Job.dedup_key, Job.status))).all()
+    assert sorted(rows) == [
+        ("k1", "failed"),
+        ("k1", "queued"),
+        ("k2", "failed"),
+        ("k2", "queued"),
+    ]
+    r = await admin.post(f"/api/admin/jobs/{ids[2]}", json={"action": "retry"})
+    assert r.status_code == 409

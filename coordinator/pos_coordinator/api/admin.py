@@ -291,6 +291,8 @@ async def job_action(job_id: UUID, body: JobAction, admin: CurrentAdmin, session
     if body.action == "retry":
         if job.status not in ("failed", "cancelled"):
             raise HTTPException(status.HTTP_409_CONFLICT, f"job is {job.status}")
+        if await queue.active_duplicate(session, job):
+            raise HTTPException(status.HTTP_409_CONFLICT, "the same URL is queued or running")
         job.status, job.attempts, job.not_before = "queued", 0, func.now()
         job.finished_at = None
     else:
