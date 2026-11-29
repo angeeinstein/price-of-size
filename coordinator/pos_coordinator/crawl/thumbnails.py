@@ -99,29 +99,29 @@ async def queue_images(
         return 0
     fetched = await fetched_recently(session, images)
     images = list(dict.fromkeys(u for u in images if _normalized(u) not in fetched))
-    plain = [u for u in images if _normalized(u) == u]
-    # one call per image whose literal address differs from its key (fetch_url)
-    batches = [(plain, {"px": px})] if plain else []
-    batches += [
-        ([u], {"px": px, "fetch_url": u})
+    # an image whose literal address differs from its key keeps it (fetch_url: signed
+    # CDN URLs); one call for all, so finished jobs are looked up once per batch
+    differs = {
+        u: {"fetch_url": u}
         for u in images
         if _normalized(u) not in (None, u) and _same_host(u, _normalized(u))
-    ]
-    queued = 0
-    for batch, extra in batches:
-        report = await scheduler.enqueue_urls(
-            session,
-            batch,
-            source,
-            max(priority - 1, IMAGE_PRIORITY_FLOOR),
-            job_type=JOB_TYPE,
-            extra_payload=extra,
-            skip_done_within=REFETCH,
-        )
-        queued += report.queued
-        if report.invalid:
-            log.info("thumbnails: %d image URLs not valid, skipped", len(report.invalid))
-    return queued
+    }
+    images = [u for u in images if _normalized(u) == u or u in differs]
+    if not images:
+        return 0
+    report = await scheduler.enqueue_urls(
+        session,
+        images,
+        source,
+        max(priority - 1, IMAGE_PRIORITY_FLOOR),
+        job_type=JOB_TYPE,
+        extra_payload={"px": px},
+        skip_done_within=REFETCH,
+        url_extras=differs,
+    )
+    if report.invalid:
+        log.info("thumbnails: %d image URLs not valid, skipped", len(report.invalid))
+    return report.queued
 
 
 async def backfill(

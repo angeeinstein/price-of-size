@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 
 EXIT_RESTART = 75  # tells the supervisor (Docker restart policy, systemd) to start us again
 EMBED_MIN_RAM = 1536 * 1024 * 1024
+MIN_RESULT_BATCH = 10
 JOB_OVERCOMMIT = 4  # jobs held per HTTP slot (most of them waiting for a rate slot)
 MACHINE_MAX_AGE_S = 600  # the agent writes machine.json every ~10 s
 
@@ -97,6 +98,7 @@ class Worker:
         self.quiet_windows = quiet.parse(settings.quiet_hours)
         self.quiet_tz = quiet.zone(settings.timezone)
         self._was_quiet = False
+        self._batch_size = settings.result_batch_size
         self._stop = asyncio.Event()
         self._capacity_freed = asyncio.Event()
         self._result_ready = asyncio.Event()
@@ -415,7 +417,11 @@ class Worker:
     def _free_slots(self) -> int:
         # Fetch jobs mostly wait for their rate slot, so hold more jobs than slots;
         # the fetch semaphore keeps real concurrent requests at slots.http.
-        return max(self.slots.http * JOB_OVERCOMMIT - len(self.active), 0)
+        # Results not sent yet count too, beyond a couple of batches: when the
+        # coordinator takes them in slower than they come, the node takes fewer jobs
+        # instead of piling up finished work whose leases run out meanwhile.
+        backlog = max(self.spool.result_count() - 2 * self.settings.result_batch_size, 0)
+        return max(self.slots.http * JOB_OVERCOMMIT - len(self.active) - backlog, 0)
 
     def quiet_until(self) -> str | None:
         """'HH:MM' while in quiet hours (local time), else None."""
@@ -470,7 +476,7 @@ class Worker:
             except IncompatibleCoordinator:
                 self.compatible = False
             except (CoordinatorError, httpx.HTTPError) as e:
-                log.warning("lease failed: %s", e)
+                log.warning("lease failed: %s %s", type(e).__name__, e)
             except Exception:
                 log.exception("lease failed unexpectedly")
             if got == 0:
@@ -539,7 +545,7 @@ class Worker:
             try:
                 await self.renew_leases_once()
             except (CoordinatorError, httpx.HTTPError) as e:
-                log.warning("lease renewal failed (will retry): %s", e)
+                log.warning("lease renewal failed (will retry): %s %s", type(e).__name__, e)
             except Exception:
                 log.exception("lease renewal failed unexpectedly")
             await asyncio.sleep(self.settings.lease_check_s)
@@ -547,9 +553,19 @@ class Worker:
     # --- results -------------------------------------------------------------
 
     async def flush_once(self) -> int:
+        """Send spooled results. A batch that times out is sent again in halves (a slow
+        coordinator then still gets results in, smaller batches at a time); the size
+        grows back after batches that went through."""
         sent = 0
-        while batch := self.spool.peek_results(self.settings.result_batch_size):
-            ack = await self.client.push_results(batch)
+        while batch := self.spool.peek_results(self._batch_size):
+            try:
+                ack = await self.client.push_results(batch)
+            except httpx.TimeoutException:
+                if self._batch_size > MIN_RESULT_BATCH:
+                    self._batch_size = max(self._batch_size // 2, MIN_RESULT_BATCH)
+                    log.warning("sending results timed out: batches of %d now", self._batch_size)
+                raise
+            self._batch_size = min(self._batch_size * 2, self.settings.result_batch_size)
             sent_attempts = {r["job_id"]: r["attempt"] for r in batch}
             done = [str(i) for i in ack.accepted] + list(ack.rejected)
             for job_id, reason in ack.rejected.items():
@@ -567,7 +583,7 @@ class Worker:
             try:
                 await self.flush_once()
             except (CoordinatorError, httpx.HTTPError) as e:
-                log.warning("flush failed (results stay spooled): %s", e)
+                log.warning("flush failed (results stay spooled): %s %s", type(e).__name__, e)
             except Exception:
                 log.exception("flush failed unexpectedly (results stay spooled)")
             self._result_ready.clear()

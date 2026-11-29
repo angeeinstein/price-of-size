@@ -258,6 +258,13 @@ class Job(Base):
             "id",
             postgresql_where="status = 'queued' AND domain IS NOT NULL",
         ),
+        # "Fetched recently?" when queueing: finished jobs by dedup key (migration 0018)
+        Index(
+            "ix_job_dedup_done",
+            "dedup_key",
+            "finished_at",
+            postgresql_where="status = 'done' AND dedup_key IS NOT NULL",
+        ),
         # The same URL is queued at most once at a time.
         Index(
             "uq_job_active_dedup",
