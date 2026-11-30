@@ -437,8 +437,13 @@ curl -X POST https://pos.example.org/api/admin/thumbnails/backfill -H "Authoriza
   -H 'content-type: application/json' -d '{"source": "obi", "valid_only": true, "dry_run": true}'
 ```
 
-Offers derived before 0.1.9 have no address yet; `pos-coordinator rebuild-derived`
-fills it from the stored snippets.
+Offers derived before 0.1.9 have no address yet; a rebuild fills it from the stored
+snippets. It drops the derived rows and derives every fetch again, which takes a while
+and loads the coordinator and the database, so run it when the crawl is quiet:
+
+```bash
+docker exec -it pos-coordinator-a pos-coordinator rebuild-derived   # or -b: the active slot
+```
 
 ### API sources: Wikidata
 
