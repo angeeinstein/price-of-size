@@ -338,10 +338,10 @@ async def test_a_poisonous_fetch_is_skipped_not_blocking(world, monkeypatch):
     await _fetch(sm, store, good, "https://a.example/good", "a")
     real = stage.extract_evidence
 
-    def explode(evidence):
+    def explode(evidence, **kw):
         if evidence["snippets"]["title"] == "Bad":
             raise RecursionError("a parser bug")
-        return real(evidence)
+        return real(evidence, **kw)
 
     monkeypatch.setattr(stage, "extract_evidence", explode)
     report = await stage.run_until_caught_up(sm, store, settle=NOW)
@@ -440,3 +440,23 @@ async def test_derived_measurements_carry_the_new_flags(world):
     async with sm() as s:
         m = (await s.execute(select(Measurement))).scalars().all()
     assert any("implausible_price_per_mass" in x.flags for x in m)
+
+
+async def test_state_attributes_are_used_for_sources_that_turn_them_on(world):
+    from pos_coordinator.models import Source
+
+    sm, store = world
+    stage._SOURCE_OPTIONS.clear()
+    evidence = _evidence("", "9.99", "EUR", name="Kalkfarbe", dims="", mass="")
+    evidence["snippets"]["state_attributes"] = [["Inhalt in Kilogramm", "7", "kg"]]
+    async with sm() as s:
+        s.add(Source(name="lagerhaus", type="scraper", config={"state_attributes": True}))
+        s.add(Source(name="other", type="scraper", config={}))
+        await s.commit()
+    await _fetch(sm, store, evidence, "https://lagerhaus.at/p/1", "lagerhaus")
+    await _fetch(sm, store, evidence, "https://other.example/p/1", "other")
+    await stage.run_until_caught_up(sm, store, settle=NOW)
+    async with sm() as s:
+        rows = (await s.execute(select(Measurement.method, Measurement.mass_kg))).all()
+    assert rows == [("state_attributes", 7.0)]  # only the source that turned them on
+    stage._SOURCE_OPTIONS.clear()

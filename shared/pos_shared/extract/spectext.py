@@ -217,8 +217,15 @@ def check_against_title(
     if title is None:
         return []
     own = [c for c in cands if c.basis != "package" and c.has_size]
+    diameter_only = "title_diameter" in title.raw  # an axis of unknown rank, not the longest
     for c in own:
-        if _power_of_ten_apart(c.a_m, title.a_m) or _power_of_ten_apart(c.mass_kg, title.mass_kg):
+        axes = [v for v in (c.a_m, c.b_m, c.c_m) if v]
+        if diameter_only:
+            # a 1 m pipe with "Durchmesser 10 cm" is fine: the diameter is one of its axes
+            size_slip = bool(axes) and all(_power_of_ten_apart(v, title.a_m) for v in axes)
+        else:
+            size_slip = _power_of_ten_apart(c.a_m, title.a_m)
+        if size_slip or _power_of_ten_apart(c.mass_kg, title.mass_kg):
             c.flags.append("conflicts_title")
     title_dims = sum(v is not None for v in (title.a_m, title.b_m, title.c_m))
     best_dims = max((sum(v is not None for v in (c.a_m, c.b_m, c.c_m)) for c in own), default=0)

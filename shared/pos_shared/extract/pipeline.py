@@ -16,8 +16,13 @@ from pos_shared.extract import (
 from pos_shared.extract.model import Extraction
 
 
-def extract_evidence(evidence: dict[str, Any]) -> Extraction:
-    """`evidence` is the snippets blob a worker stored for a fetch_http job."""
+def extract_evidence(evidence: dict[str, Any], *, state_attributes: bool = False) -> Extraction:
+    """`evidence` is the snippets blob a worker stored for a fetch_http job.
+
+    `state_attributes`: use the (name, value, unit) attributes the worker found in the
+    page's state scripts. They carry no owner, so only for sources whose state holds
+    the page's product alone (source config `state_attributes: true`, e.g. Lagerhaus):
+    elsewhere a recommendation's weight could join the product's sizes."""
     snip = evidence.get("snippets") or {}
     locale = units.page_locale(snip.get("lang"))
     ex = Extraction(extract_version=EXTRACT_VERSION)
@@ -45,7 +50,7 @@ def extract_evidence(evidence: dict[str, Any]) -> Extraction:
     if html_pairs:
         ex.sources.append("spec_table")
     ex.measurements += spectext.measurements(pairs + html_pairs, locale)
-    attributes = _attribute_pairs(snip.get("state_attributes"))
+    attributes = _attribute_pairs(snip.get("state_attributes")) if state_attributes else []
     if attributes:
         found = spectext.measurements(attributes, "en")  # machine values: decimal point
         for m in found:

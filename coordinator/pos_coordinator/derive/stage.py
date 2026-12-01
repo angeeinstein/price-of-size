@@ -39,6 +39,7 @@ from pos_coordinator.models import (
     PriceReview,
     Product,
     RawFetch,
+    Source,
 )
 from pos_coordinator.rawstore import RawStore
 from pos_shared import units
@@ -268,6 +269,24 @@ async def process_batch(
     return report
 
 
+_SOURCE_OPTIONS: dict[str, tuple[float, dict[str, Any]]] = {}
+SOURCE_OPTIONS_TTL_S = 60.0
+
+
+async def _source_option(session, source: str | None, key: str) -> bool:
+    """A boolean of the source's config, cached for a minute (read per fetch)."""
+    if not source:
+        return False
+    hit = _SOURCE_OPTIONS.get(source)
+    if hit is None or time.monotonic() - hit[0] > SOURCE_OPTIONS_TTL_S:
+        cfg = (
+            await session.execute(select(Source.config).where(Source.name == source))
+        ).scalar_one_or_none()
+        hit = (time.monotonic(), cfg if isinstance(cfg, dict) else {})
+        _SOURCE_OPTIONS[source] = hit
+    return hit[1].get(key) is True
+
+
 async def _derive_one(session, store: RawStore, f: RawFetch, fx: RateCache, report) -> set:
     """The products a fetch touched: one for a shop page, one per item for an API
     response (a SPARQL result lists many)."""
@@ -293,7 +312,8 @@ async def derive_evidence(
         return touched
     if "snippets" not in evidence:
         return set()  # robots.txt or sitemap evidence: nothing to derive
-    ex = await asyncio.to_thread(extract_evidence, evidence)
+    use_state = await _source_option(session, f.source, "state_attributes")
+    ex = await asyncio.to_thread(extract_evidence, evidence, state_attributes=use_state)
     if f.mode in ("http", "browser"):
         from pos_coordinator.derive import llm_tier, site_parsers
 

@@ -565,8 +565,10 @@ Explorer and the fits.
 | `gross_lt_net`, `invalid_value` | gross below net weight; zero or negative values |
 
 Sizes also come from the title (method `title`, low confidence) when a page gives
-none, and from attributes in the page's state (method `state_attributes`, e.g.
-Lagerhaus). New captures need a new fetch: *Discover* on a source fetches again
+none, and from attributes in the page's state (method `state_attributes`). Those carry
+no owner, so they are used only for sources with *Sizes from page state* turned on
+(`"state_attributes": true`), where the state holds the page's product alone, as on
+Lagerhaus; a shop whose state lists recommendations too would mix their sizes in. New captures need a new fetch: *Discover* on a source fetches again
 every page whose last fetch is older than 20 hours.
 
 ### LLM extraction (tier 4)

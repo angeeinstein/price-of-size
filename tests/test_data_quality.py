@@ -29,14 +29,19 @@ def test_the_worker_keeps_attributes_of_packed_state():
 
 
 def test_attributes_become_sizes_with_the_usual_label_rules():
-    ex = extract_evidence({"snippets": snippets.capture(PACKED, "https://lagerhaus.at/p/1")})
+    evidence = {"snippets": snippets.capture(PACKED, "https://lagerhaus.at/p/1")}
+    # without the source's consent they are not used: they carry no owner, a
+    # recommendation's weight could join the product's sizes (Codex)
+    assert not any(m.method == "state_attributes" for m in extract_evidence(evidence).measurements)
+    ex = extract_evidence(evidence, state_attributes=True)
     state = [m for m in ex.measurements if m.method == "state_attributes"]
     assert len(state) == 1 and state[0].a_m == pytest.approx(0.03)
     assert state[0].mass_kg == pytest.approx(2.5)  # Gewicht 2500 g; not the load
     assert "state_attributes" in ex.sources
     # "Inhalt in Kilogramm" alone is the content's net mass
     alone = extract_evidence(
-        {"snippets": {"lang": "de", "state_attributes": [["Inhalt in Kilogramm", "7", "kg"]]}}
+        {"snippets": {"lang": "de", "state_attributes": [["Inhalt in Kilogramm", "7", "kg"]]}},
+        state_attributes=True,
     )
     assert alone.measurements[0].mass_kg == 7 and alone.measurements[0].net_or_gross == "net"
 
@@ -84,6 +89,11 @@ def test_a_spec_table_a_power_of_ten_off_the_title_is_flagged():
                                 method="spec_table")  # fmt: skip
     spectext.check_against_title([fine], title)
     assert fine.flags == []  # 58 vs 60 cm agree
+    # a diameter is one axis, not the longest: a 1 m pipe of 10 cm is fine (Codex)
+    pipe = MeasurementCandidate(basis="product", basis_method="labelled", a_m=1.0, b_m=0.1,
+                                c_m=0.1, method="spec_table")  # fmt: skip
+    spectext.check_against_title([pipe], spectext.title_measurement("Rohr Durchmesser 10 cm", "de"))
+    assert pipe.flags == []
     # nothing on the page: the title's size is used
     assert spectext.check_against_title([], title) == [title]
 

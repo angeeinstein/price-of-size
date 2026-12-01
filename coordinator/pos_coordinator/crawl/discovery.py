@@ -82,6 +82,8 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         value = config.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise SourceConfigError(f"{key} must be a list of strings")
+    if not isinstance(config.get("state_attributes", False), bool):
+        raise SourceConfigError("state_attributes must be true or false")
     if not isinstance(config.get("priority", 0), int):
         raise SourceConfigError("priority must be an integer")
     share = config.get("sample_share")
