@@ -97,6 +97,11 @@ def test_a_spec_table_a_power_of_ten_off_the_title_is_flagged():
                                 c_m=0.1, method="spec_table")  # fmt: skip
     spectext.check_against_title([pipe], spectext.title_measurement("Rohr Durchmesser 10 cm", "de"))
     assert pipe.flags == []
+    # a partial table: its one axis is not the longest side (Codex)
+    board = MeasurementCandidate(basis="product", basis_method="labelled", a_m=0.1,
+                                 mass_kg=0.5, method="spec_table")  # fmt: skip
+    spectext.check_against_title([board], spectext.title_measurement("Brett 100 x 10 x 5 cm", "de"))
+    assert board.flags == []
     # nothing on the page: the title's size is used
     assert spectext.check_against_title([], title) == [title]
 

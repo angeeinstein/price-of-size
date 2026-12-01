@@ -224,14 +224,15 @@ def check_against_title(
     if title is None:
         return []
     own = [c for c in cands if c.basis != "package" and c.has_size]
-    diameter_only = "title_diameter" in title.raw  # an axis of unknown rank, not the longest
+    title_axes = [v for v in (title.a_m, title.b_m, title.c_m) if v]
     for c in own:
         axes = [v for v in (c.a_m, c.b_m, c.c_m) if v]
-        if diameter_only:
-            # a 1 m pipe with "Durchmesser 10 cm" is fine: the diameter is one of its axes
-            size_slip = bool(axes) and all(_power_of_ten_apart(v, title.a_m) for v in axes)
-        else:
-            size_slip = _power_of_ten_apart(c.a_m, title.a_m)
+        # Axes of unknown rank on either side ("Breite: 10 cm" of a "100 x 10 x 5 cm"
+        # board, a diameter of a 1 m pipe): a slip only when no axis matches any of
+        # the title's, every one a power of ten off
+        size_slip = bool(axes and title_axes) and all(
+            _power_of_ten_apart(v, t) for v in axes for t in title_axes
+        )
         if size_slip or _power_of_ten_apart(c.mass_kg, title.mass_kg):
             c.flags.append("conflicts_title")
     title_dims = sum(v is not None for v in (title.a_m, title.b_m, title.c_m))
