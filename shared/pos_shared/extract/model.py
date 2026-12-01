@@ -34,6 +34,7 @@ class MeasurementCandidate:
     raw: dict[str, Any] = field(default_factory=dict)
     method: str = "jsonld"
     confidence: float = 0.8
+    flags: list[str] = field(default_factory=list)  # e.g. conflicts_title
 
     @property
     def has_size(self) -> bool:

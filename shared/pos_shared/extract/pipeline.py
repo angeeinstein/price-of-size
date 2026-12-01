@@ -45,8 +45,22 @@ def extract_evidence(evidence: dict[str, Any]) -> Extraction:
     if html_pairs:
         ex.sources.append("spec_table")
     ex.measurements += spectext.measurements(pairs + html_pairs, locale)
+    attributes = _attribute_pairs(snip.get("state_attributes"))
+    if attributes:
+        found = spectext.measurements(attributes, "en")  # machine values: decimal point
+        for m in found:
+            m.method = "state_attributes"
+        if found:
+            ex.sources.append("state_attributes")
+            ex.measurements += found
     if not ex.title:
         ex.title = snip.get("title")
+    from_title = spectext.check_against_title(
+        ex.measurements, spectext.title_measurement(ex.title, locale)
+    )
+    if from_title:
+        ex.sources.append("title")
+        ex.measurements += from_title
     image = snip.get("main_image")
     if isinstance(image, str) and image.startswith(("http://", "https://")) and len(image) <= 8000:
         ex.image_url = image
@@ -55,6 +69,20 @@ def extract_evidence(evidence: dict[str, Any]) -> Extraction:
     if verdict and verdict != "ok":
         ex.flags.append(f"fetch_{verdict}")
     return ex
+
+
+def _attribute_pairs(raw: Any) -> list[tuple[str, str]]:
+    """The worker's state_attributes ([name, value, unit]) as spec pairs; a decimal
+    comma becomes a point (values in state are machine values, without grouping)."""
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not (
+            isinstance(item, list) and len(item) == 3 and all(isinstance(x, str) for x in item)
+        ):
+            continue
+        name, value, unit = item
+        out.append((name, f"{value.replace(',', '.')} {unit}"))
+    return out
 
 
 def api_records(evidence: dict[str, Any]) -> list[wikidata.Record]:

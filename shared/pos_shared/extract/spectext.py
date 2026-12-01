@@ -6,6 +6,7 @@ g/kg/lb/oz and their local spellings, net/gross and product/package wording (see
 pos_shared.units).
 """
 
+import math
 import re
 from collections import defaultdict
 
@@ -116,6 +117,14 @@ def measurements(pairs: list[tuple[str, str]], locale: str | None) -> list[Measu
                 g.true_volume_m3 = g.true_volume_m3 or q.value
                 g.raw[label] = value
                 continue
+            # "Inhalt in Kilogramm: 7 kg", "Inhalt: 315 g": the content's net mass
+            q = units.parse_quantity(value, "mass", locale)
+            if q and not LOAD_LABEL.search(label):
+                g = group(label)
+                if g.mass_kg is None:
+                    g.mass_kg, g.net_or_gross = q.value, "net"
+                    g.raw[label] = value
+                continue
         dims = units.parse_dimensions(value, locale)
         if dims and (DIMENSION_LABEL.search(label) or units.basis_of(label) != "unknown"):
             g = group(label)
@@ -139,3 +148,80 @@ def measurements(pairs: list[tuple[str, str]], locale: str | None) -> list[Measu
         values += [None] * (3 - len(values))
         g.a_m, g.b_m, g.c_m = values
     return [g for g in groups.values() if g.has_size]
+
+
+# --- sizes in the title ------------------------------------------------------------
+# A weak source: used when the page gives no size at all, and as a check of the ones
+# it does give (a spec table saying 5.8 m for a "Blumentopf Durchmesser 60 cm").
+TITLE_DIAMETER = re.compile(
+    r"(?:Ø|⌀|\bdurchmesser\b|\bdiameter\b|\bdiam\.)\s*:?\s*(?:ca\.?\s*|von\s*)?"
+    r"(\d+(?:[.,]\d+)?\s*(?:mm|cm|m)\b)",
+    re.I,
+)
+TITLE_MASS = re.compile(r"(?<![\w.,/])(\d+(?:[.,]\d+)?)\s*(kg|g)\b(?!\s*/)", re.I)
+# "bis 150 kg", "60 kg belastbar", "max. 85 kg": what it carries, not what it weighs
+TITLE_LOAD = re.compile(
+    r"\bbis\b|\bmax|\bup to\b|belastbar|belastung|trag(?:kraft|last|fähig)|"
+    r"\bload|capacity|nutzlast|zuladung|benutzer",
+    re.I,
+)
+TITLE_CONFIDENCE = 0.5
+
+
+def title_measurement(title: str | None, locale: str | None) -> MeasurementCandidate | None:
+    if not title:
+        return None
+    text = " ".join(title.split())[:300]
+    cand = MeasurementCandidate(
+        basis="unknown", basis_method="heuristic", method="title", confidence=TITLE_CONFIDENCE
+    )
+    dims = units.parse_dimensions(text, locale)
+    if dims:
+        cand.a_m, cand.b_m, cand.c_m = dims.a, dims.b, dims.c
+        cand.raw["title_dimensions"] = dims.raw
+    else:
+        dm = TITLE_DIAMETER.search(text)
+        q = units.parse_quantity(dm.group(1), "length", locale) if dm else None
+        if q:
+            cand.a_m = q.value
+            cand.raw["title_diameter"] = dm.group(1)
+    for mm in TITLE_MASS.finditer(text):
+        around = text[max(0, mm.start() - 20) : mm.end() + 15]
+        if TITLE_LOAD.search(around):
+            continue
+        q = units.parse_quantity(mm.group(0), "mass", locale)
+        if q:
+            cand.mass_kg = q.value
+            cand.raw["title_mass"] = mm.group(0)
+            break
+    return cand if cand.has_size else None
+
+
+def _power_of_ten_apart(a: float | None, b: float | None) -> bool:
+    """A factor of about 10, 100, 1000, ... between two values: a unit slip."""
+    if not a or not b or a <= 0 or b <= 0:
+        return False
+    ratio = max(a, b) / min(a, b)
+    if ratio < 8:
+        return False
+    exponent = math.log10(ratio)
+    return abs(exponent - round(exponent)) < 0.12
+
+
+def check_against_title(
+    cands: list[MeasurementCandidate], title: MeasurementCandidate | None
+) -> list[MeasurementCandidate]:
+    """Flag candidates a power of ten away from the title's size (`conflicts_title`);
+    the title's own candidate when the page gives no size of the product, or fewer
+    dimensions than the title."""
+    if title is None:
+        return []
+    own = [c for c in cands if c.basis != "package" and c.has_size]
+    for c in own:
+        if _power_of_ten_apart(c.a_m, title.a_m) or _power_of_ten_apart(c.mass_kg, title.mass_kg):
+            c.flags.append("conflicts_title")
+    title_dims = sum(v is not None for v in (title.a_m, title.b_m, title.c_m))
+    best_dims = max((sum(v is not None for v in (c.a_m, c.b_m, c.c_m)) for c in own), default=0)
+    if not own or title_dims > best_dims:
+        return [title]
+    return []

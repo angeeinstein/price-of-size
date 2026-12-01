@@ -27,7 +27,7 @@ PAGE = """
 
 def test_the_wider_snippets_are_kept():
     out = snippets.capture(PAGE, "https://shop.example/p/1")
-    assert out["snippets_version"] == "4"
+    assert out["snippets_version"] == "5"
     desc = " ".join(out["description"])
     assert "Robuste Werkbank aus Buche" in desc and "Höhenverstellbar" in desc
     assert len(out["description"]) == 1  # one block, not its parts

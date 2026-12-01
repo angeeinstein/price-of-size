@@ -20,7 +20,7 @@ from pos_shared.extract.appstate import is_box_list_segment, is_package_segment
 
 # 4: description, ratings, was and unit prices, shipping, variants, included lists
 # 3: main_image
-SNIPPETS_VERSION = "4"
+SNIPPETS_VERSION = "5"  # 5: state_attributes (name, value, unit) from inline state
 
 MAX_ITEMS = 60  # per kind
 MAX_ITEM_CHARS = 200_000  # per captured element
@@ -203,6 +203,9 @@ def capture(page: bytes | str, url: str | None = None) -> dict[str, Any]:
         render=lambda el: el.text or "",
     )
     out["app_state"] = _app_state(doc, budget)
+    attributes = _state_attributes(doc)
+    if attributes and budget.take(json.dumps(attributes)) is not None:
+        out["state_attributes"] = attributes
     collect("microdata", _items(doc.xpath("//*[@itemscope][@itemtype]"), "itemprop", "itemtype"))
     collect("rdfa", _items(doc.xpath("//*[@typeof]"), "property", "typeof"))
     # Human-readable evidence
@@ -536,6 +539,41 @@ def _app_state(doc, budget) -> list[dict]:
     if meta["truncated"]:
         kept.append({"truncated": True})
     return kept
+
+
+# A product attribute in a state script that is not plain JSON (Lagerhaus: a packed
+# cache in `window.__INITIAL_DATA_CACHE__ = ...`, strings listed side by side):
+# "Breite","195","cm". Name with a letter, a plain number, a unit of size or mass.
+ATTRIBUTE_TRIPLE = re.compile(
+    r'"((?:[^"\\]|\\.){2,60})","(\d{1,9}(?:[.,]\d{1,6})?)",'
+    r'"(mm|cm|dm|m|km|mg|g|kg|t|ml|cl|dl|l|m²|m2|m³|m3|in|ft|lb|lbs|oz)"'
+)
+MAX_STATE_ATTRIBUTES = 100
+
+
+def _state_attributes(doc) -> list[list[str]]:
+    """(name, value, unit) triples from inline scripts, in page order, once each."""
+    out: list[list[str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for el in doc.xpath("//script[not(@src)]"):
+        text = el.text or ""
+        if len(text) > MAX_STATE_SCRIPT_CHARS or '","' not in text:
+            continue
+        for m in ATTRIBUTE_TRIPLE.finditer(text):
+            try:
+                name = json.loads(f'"{m.group(1)}"')
+            except ValueError:
+                continue
+            if not re.search(r"[^\W\d_]", name):
+                continue
+            key = (name.strip(), m.group(2), m.group(3))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(list(key))
+            if len(out) >= MAX_STATE_ATTRIBUTES:
+                return out
+    return out
 
 
 _SKIP_TAGS = {"script", "style", "noscript", "svg", "head", "meta", "link", "template", "path"}
