@@ -45,7 +45,7 @@ from pos_coordinator.rawstore import RawStore
 from pos_shared import units
 from pos_shared.extract import EXTRACT_VERSION
 from pos_shared.extract.model import Extraction, MeasurementCandidate
-from pos_shared.extract.pipeline import api_records, extract_evidence
+from pos_shared.extract.pipeline import api_records, apply_title, extract_evidence
 from pos_shared.extract.price_rules import price_flags
 from pos_shared.units import UNITS_VERSION
 
@@ -313,13 +313,16 @@ async def derive_evidence(
     if "snippets" not in evidence:
         return set()  # robots.txt or sitemap evidence: nothing to derive
     use_state = await _source_option(session, f.source, "state_attributes")
-    ex = await asyncio.to_thread(extract_evidence, evidence, state_attributes=use_state)
+    ex = await asyncio.to_thread(
+        extract_evidence, evidence, state_attributes=use_state, title=False
+    )
+    lang = units.page_locale((evidence.get("snippets") or {}).get("lang"))
     if f.mode in ("http", "browser"):
         from pos_coordinator.derive import llm_tier, site_parsers
 
-        lang = units.page_locale((evidence.get("snippets") or {}).get("lang"))
         await site_parsers.merge(session, store, f, ex, lang)  # tier 2: the site's parser
         await llm_tier.merge(session, f, ex, lang)  # tier 4: an answer, or a request for one
+    apply_title(ex, lang)  # last: the title's size only checks or fills what they left
     pid = await _write(session, f, ex, fx, report)
     return {pid} if pid is not None else set()
 

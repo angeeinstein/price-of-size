@@ -16,13 +16,19 @@ from pos_shared.extract import (
 from pos_shared.extract.model import Extraction
 
 
-def extract_evidence(evidence: dict[str, Any], *, state_attributes: bool = False) -> Extraction:
+def extract_evidence(
+    evidence: dict[str, Any], *, state_attributes: bool = False, title: bool = True
+) -> Extraction:
     """`evidence` is the snippets blob a worker stored for a fetch_http job.
 
     `state_attributes`: use the (name, value, unit) attributes the worker found in the
     page's state scripts. They carry no owner, so only for sources whose state holds
     the page's product alone (source config `state_attributes: true`, e.g. Lagerhaus):
-    elsewhere a recommendation's weight could join the product's sizes."""
+    elsewhere a recommendation's weight could join the product's sizes.
+
+    `title`: apply the title's size (apply_title) here; the derive stage turns this off
+    and applies it after the site-parser and LLM tiers, so a weak title size never
+    hides a gap those would fill."""
     snip = evidence.get("snippets") or {}
     locale = units.page_locale(snip.get("lang"))
     ex = Extraction(extract_version=EXTRACT_VERSION)
@@ -60,12 +66,8 @@ def extract_evidence(evidence: dict[str, Any], *, state_attributes: bool = False
             ex.measurements += found
     if not ex.title:
         ex.title = snip.get("title")
-    from_title = spectext.check_against_title(
-        ex.measurements, spectext.title_measurement(ex.title, locale)
-    )
-    if from_title:
-        ex.sources.append("title")
-        ex.measurements += from_title
+    if title:
+        apply_title(ex, locale)
     image = snip.get("main_image")
     if isinstance(image, str) and image.startswith(("http://", "https://")) and len(image) <= 8000:
         ex.image_url = image
@@ -74,6 +76,17 @@ def extract_evidence(evidence: dict[str, Any], *, state_attributes: bool = False
     if verdict and verdict != "ok":
         ex.flags.append(f"fetch_{verdict}")
     return ex
+
+
+def apply_title(ex: Extraction, locale: str | None) -> None:
+    """The title's size: a check of the measurements found (conflicts_title), and the
+    product's size when they give none (or fewer dimensions). Run it last."""
+    from_title = spectext.check_against_title(
+        ex.measurements, spectext.title_measurement(ex.title, locale)
+    )
+    if from_title:
+        ex.sources.append("title")
+        ex.measurements += from_title
 
 
 def _attribute_pairs(raw: Any) -> list[tuple[str, str]]:

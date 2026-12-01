@@ -166,6 +166,13 @@ TITLE_LOAD = re.compile(
     re.I,
 )
 TITLE_CONFIDENCE = 0.5
+# "Joghurt 10 x 100 g", "12x Glasflaschen", "2 Stück", "6er Set": a mass in such a
+# title is often per unit; it is neither used nor compared
+TITLE_PACK = re.compile(
+    r"\b\d+\s*[x×]\s*\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l)\b|(?:^|\s)\d+\s*[x×](?=\s|$)|"
+    r"\b\d+\s*(?:er|stk\.?|stück|pcs|pack|tlg\.?|teilig)\b|\bset\b|\bpack\b",
+    re.I,
+)
 
 
 def title_measurement(title: str | None, locale: str | None) -> MeasurementCandidate | None:
@@ -185,7 +192,7 @@ def title_measurement(title: str | None, locale: str | None) -> MeasurementCandi
         if q:
             cand.a_m = q.value
             cand.raw["title_diameter"] = dm.group(1)
-    for mm in TITLE_MASS.finditer(text):
+    for mm in [] if TITLE_PACK.search(text) else TITLE_MASS.finditer(text):
         around = text[max(0, mm.start() - 20) : mm.end() + 15]
         if TITLE_LOAD.search(around):
             continue

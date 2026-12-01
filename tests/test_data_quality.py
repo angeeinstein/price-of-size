@@ -71,6 +71,9 @@ def test_sizes_in_titles(title, a, b, mass):
         "BigDean Gartentrolley 50 Liter 60 kg Belastbar",
         "Unkrautvlies 50 g/m² 10 m",  # grammage
         "STIHL Bundhose Advance X-Light M-6",
+        "Joghurt Natur 10 x 100 g",  # per unit: not the product's mass (Codex)
+        "BigDean 12x Glasflaschen 500 g",
+        "6er Set Dipschalen 200 g",
     ],
 )
 def test_titles_without_a_size_of_the_product(title):
@@ -113,3 +116,17 @@ def test_checks_of_mass_and_lone_dimensions():
     assert flags(cand(a_m=0.00022)) == ["lone_small_dimension"]  # a sitar string's gauge
     assert flags(cand(a_m=0.016)) == []  # a 16 mm screw
     assert flags(cand(a_m=0.0005, b_m=0.03, c_m=0.025)) == []  # a pick: thin, not alone
+
+
+def test_the_title_comes_after_the_stronger_tiers():
+    """Codex: a title-only size must not look like a found size to the site parser
+    and LLM tiers (their gap check), so the derive stage applies it last."""
+    from pos_shared.extract import llm_page
+    from pos_shared.extract.pipeline import apply_title
+
+    evidence = {"snippets": {"lang": "de", "title": "DEROMA Pflanzschale Ø 38 cm"}}
+    ex = extract_evidence(evidence, title=False)
+    assert ex.measurements == [] and "size" in llm_page.gaps(ex)
+    apply_title(ex, "de")
+    assert [m.method for m in ex.measurements] == ["title"]
+    assert [m.method for m in extract_evidence(evidence).measurements] == ["title"]
