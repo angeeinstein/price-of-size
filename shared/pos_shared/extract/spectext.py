@@ -158,7 +158,11 @@ TITLE_DIAMETER = re.compile(
     r"(\d+(?:[.,]\d+)?\s*(?:mm|cm|m)\b)",
     re.I,
 )
-TITLE_MASS = re.compile(r"(?<![\w.,/])(\d+(?:[.,]\d+)?)\s*(kg|g)\b(?!\s*/)", re.I)
+# the whole number, thousands groups included ("Brot 1 250 g" is 1.25 kg, not 250 g)
+TITLE_MASS = re.compile(
+    r"(?<![\w.,/])(\d{1,3}(?:[ \u00a0\u202f.]\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)\s*(kg|g)\b(?!\s*/)",
+    re.I,
+)
 # "bis 150 kg", "60 kg belastbar", "max. 85 kg": what it carries, not what it weighs
 TITLE_LOAD = re.compile(
     r"\bbis\b|\bmax|\bup to\b|belastbar|belastung|trag(?:kraft|last|fähig)|"

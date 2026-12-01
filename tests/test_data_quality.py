@@ -54,6 +54,8 @@ def test_attributes_become_sizes_with_the_usual_label_rules():
         ("DEROMA Pflanzschale Ø 38 cm", 0.38, None, None),
         ("Dachpappenstifte verzinkt 25x30 mm 2,5 kg", 0.03, 0.025, 2.5),
         ("AVANIA Kalkfarbe 7 kg", None, None, 7.0),
+        ("Bauernbrot 1 250 g", None, None, 1.25),  # thousands groups (Codex)
+        ("Kaffee ganze Bohne 1 100 g", None, None, 1.1),
     ],
 )
 def test_sizes_in_titles(title, a, b, mass):
