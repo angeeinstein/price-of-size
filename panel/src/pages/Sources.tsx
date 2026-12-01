@@ -27,7 +27,7 @@ const TEXT_FIELDS = [
 const REASONS = ["bot_block", "geo_block", "needs_browser", "no_sitemap", "site_down", "no_structured_data", "other"];
 const RETRY = ["browser", "egress_country", "category_discovery", "permission", "dataset", "later"];
 const KNOWN = new Set([...LIST_FIELDS.map((f) => f.key), ...TEXT_FIELDS.map((f) => f.key),
-  "priority", "sample_share", "sample_key_pattern", "deferred"]);
+  "priority", "sample_share", "sample_key_pattern", "state_attributes", "deferred"]);
 
 const textarea = "w-full rounded-md border border-line bg-panel p-2 font-mono text-xs outline-none focus:border-accent";
 const selectCls = "h-9 rounded-md border border-line bg-panel px-2 text-sm";
@@ -76,6 +76,11 @@ function ScraperForm({ config, setConfig, deferred }: { config: Config; setConfi
         <div className="min-w-0 flex-1"><Label>Sample by (pattern, optional)</Label>
           <Input className="font-mono text-xs" aria-label="Sample key pattern" placeholder="-(\d{8})/?$ : the article number"
             value={(config.sample_key_pattern as string) ?? ""} onChange={(e) => set("sample_key_pattern", e.target.value)} /></div>
+        <label className="flex items-center gap-2 self-end pb-2 text-sm" title="The page's state holds only this product (checked for Lagerhaus): read the sizes listed in it">
+          <input type="checkbox" aria-label="Sizes from page state" checked={config.state_attributes === true}
+            onChange={(e) => set("state_attributes", e.target.checked ? true : undefined)} />
+          Sizes from page state
+        </label>
         <div className="w-24"><Label>Priority</Label>
           <Input type="number" step={1} aria-label="Priority" value={(config.priority as number | undefined) ?? 0}
             onChange={(e) => set("priority", e.target.value === "" || Number(e.target.value) === 0 ? undefined : Math.trunc(Number(e.target.value)))} /></div>

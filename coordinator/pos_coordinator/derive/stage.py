@@ -27,6 +27,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pos_coordinator.crawl import urls
+from pos_coordinator.derive import fx as fxmod
 from pos_coordinator.derive.fx import RateCache
 from pos_coordinator.models import (
     Classification,
@@ -38,19 +39,20 @@ from pos_coordinator.models import (
     PriceReview,
     Product,
     RawFetch,
+    Source,
 )
 from pos_coordinator.rawstore import RawStore
 from pos_shared import units
 from pos_shared.extract import EXTRACT_VERSION
 from pos_shared.extract.model import Extraction, MeasurementCandidate
-from pos_shared.extract.pipeline import api_records, extract_evidence
+from pos_shared.extract.pipeline import api_records, apply_title, extract_evidence
 from pos_shared.extract.price_rules import price_flags
 from pos_shared.units import UNITS_VERSION
 
 log = logging.getLogger(__name__)
 
 STAGE = "extract"
-VALIDATOR_VERSION = "2"
+VALIDATOR_VERSION = "3"  # 3: price per kg, placeholder mass, lone small dimension, title
 VERSION = f"extract={EXTRACT_VERSION};units={UNITS_VERSION};validate={VALIDATOR_VERSION}"
 # received_at is the start of the inserting transaction; a result transaction that
 # commits later becomes visible behind it. Result transactions take seconds (lock
@@ -136,8 +138,31 @@ def match_key(ex: Extraction, url: str) -> str:
         return f"url:{url}"
 
 
-def measurement_flags(m: MeasurementCandidate) -> list[str]:
-    flags = []
+# Nothing sold in a shop costs less than gravel by the tonne (about 2 cents a kg):
+# below half a cent, the mass is wrong (grams or milligrams stored as kg).
+MIN_EUR_PER_KG = Decimal("0.005")
+# OBI and others fill unknown weights with 1 g; a priced product never weighs that
+PLACEHOLDER_MASS_KG = 0.001
+# One number under 3 mm is a thickness, gauge or line width (a string, a pick, a
+# pen), not the size of the product
+LONE_DIMENSION_MIN_M = 0.003
+
+
+def measurement_flags(m: MeasurementCandidate, page_price_eur: Decimal | None = None) -> list[str]:
+    flags = list(m.flags)
+    dims_given = [v for v in (m.a_m, m.b_m, m.c_m) if v is not None]
+    if len(dims_given) == 1 and 0 < dims_given[0] < LONE_DIMENSION_MIN_M:
+        flags.append("lone_small_dimension")
+    if m.mass_kg is not None and abs(m.mass_kg - PLACEHOLDER_MASS_KG) < 1e-12:
+        flags.append("placeholder_mass")
+    elif (
+        m.mass_kg
+        and m.mass_kg > 0
+        and page_price_eur
+        and page_price_eur > 0
+        and page_price_eur / Decimal(str(m.mass_kg)) < MIN_EUR_PER_KG
+    ):
+        flags.append("implausible_price_per_mass")
     dims = [v for v in (m.a_m, m.b_m, m.c_m) if v is not None]
     if any(v <= 0 for v in dims) or (m.mass_kg is not None and m.mass_kg <= 0):
         flags.append("invalid_value")
@@ -244,6 +269,24 @@ async def process_batch(
     return report
 
 
+_SOURCE_OPTIONS: dict[str, tuple[float, dict[str, Any]]] = {}
+SOURCE_OPTIONS_TTL_S = 60.0
+
+
+async def _source_option(session, source: str | None, key: str) -> bool:
+    """A boolean of the source's config, cached for a minute (read per fetch)."""
+    if not source:
+        return False
+    hit = _SOURCE_OPTIONS.get(source)
+    if hit is None or time.monotonic() - hit[0] > SOURCE_OPTIONS_TTL_S:
+        cfg = (
+            await session.execute(select(Source.config).where(Source.name == source))
+        ).scalar_one_or_none()
+        hit = (time.monotonic(), cfg if isinstance(cfg, dict) else {})
+        _SOURCE_OPTIONS[source] = hit
+    return hit[1].get(key) is True
+
+
 async def _derive_one(session, store: RawStore, f: RawFetch, fx: RateCache, report) -> set:
     """The products a fetch touched: one for a shop page, one per item for an API
     response (a SPARQL result lists many)."""
@@ -269,13 +312,17 @@ async def derive_evidence(
         return touched
     if "snippets" not in evidence:
         return set()  # robots.txt or sitemap evidence: nothing to derive
-    ex = await asyncio.to_thread(extract_evidence, evidence)
+    use_state = await _source_option(session, f.source, "state_attributes")
+    ex = await asyncio.to_thread(
+        extract_evidence, evidence, state_attributes=use_state, title=False
+    )
+    lang = units.page_locale((evidence.get("snippets") or {}).get("lang"))
     if f.mode in ("http", "browser"):
         from pos_coordinator.derive import llm_tier, site_parsers
 
-        lang = units.page_locale((evidence.get("snippets") or {}).get("lang"))
         await site_parsers.merge(session, store, f, ex, lang)  # tier 2: the site's parser
         await llm_tier.merge(session, f, ex, lang)  # tier 4: an answer, or a request for one
+    apply_title(ex, lang)  # last: the title's size only checks or fills what they left
     pid = await _write(session, f, ex, fx, report)
     return {pid} if pid is not None else set()
 
@@ -380,6 +427,7 @@ async def _write(
     page_flags = sorted(set(ex.flags) - OFFER_LEVEL)
     day = f.fetched_at.astimezone(UTC).date()
     first_offer_id = None
+    page_price_eur = None  # the page's first valid price, for the price-per-kg check
     for o in ex.offers:
         flags = set(price_flags(o)) | set(page_flags)
         price = _money(o.price)
@@ -393,6 +441,8 @@ async def _write(
             if rate is None:
                 flags.add("no_fx_rate")
             else:
+                if fxmod.pegged(o.currency):
+                    flags.add("fx_usd_peg")
                 fx_rate = rate
                 price_eur = _money((price / rate).quantize(Decimal("0.0001")))
         offer = Offer(
@@ -426,6 +476,8 @@ async def _write(
         session.add(offer)
         await session.flush()
         first_offer_id = first_offer_id or offer.id
+        if page_price_eur is None and price_eur and not set(offer.flags) & NOT_A_VALID_PRICE:
+            page_price_eur = price_eur
         report.offers += 1
     extra = cross_checks(ex.measurements)
     for i, m in enumerate(ex.measurements):
@@ -447,7 +499,7 @@ async def _write(
                 method=m.method,
                 confidence=m.confidence,
                 parser_version=f"{EXTRACT_VERSION}/{UNITS_VERSION}",
-                flags=sorted(set(measurement_flags(m)) | set(extra.get(i, []))),
+                flags=sorted(set(measurement_flags(m, page_price_eur)) | set(extra.get(i, []))),
             )
         )
         report.measurements += 1
@@ -590,7 +642,8 @@ async def backfill_fx(sm: async_sessionmaker[AsyncSession], batch: int = 1000) -
                     continue
                 o.fx_rate = rate
                 o.price_eur = _money((o.price / rate).quantize(Decimal("0.0001")))
-                o.flags = sorted(set(o.flags or []) - {"no_fx_rate"})
+                pegged = {"fx_usd_peg"} if fxmod.pegged(o.currency) else set()
+                o.flags = sorted((set(o.flags or []) - {"no_fx_rate"}) | pegged)
                 if o.product_id is not None:
                     touched.add(o.product_id)
                 total += 1

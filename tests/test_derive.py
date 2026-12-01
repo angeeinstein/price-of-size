@@ -338,10 +338,10 @@ async def test_a_poisonous_fetch_is_skipped_not_blocking(world, monkeypatch):
     await _fetch(sm, store, good, "https://a.example/good", "a")
     real = stage.extract_evidence
 
-    def explode(evidence):
+    def explode(evidence, **kw):
         if evidence["snippets"]["title"] == "Bad":
             raise RecursionError("a parser bug")
-        return real(evidence)
+        return real(evidence, **kw)
 
     monkeypatch.setattr(stage, "extract_evidence", explode)
     report = await stage.run_until_caught_up(sm, store, settle=NOW)
@@ -396,6 +396,28 @@ async def test_offers_waiting_for_a_rate_are_converted_when_it_arrives(world):
     assert await stage.backfill_fx(sm) == 0  # nothing left
 
 
+async def test_currencies_pegged_to_the_dollar_convert_through_the_usd_rate(world):
+    """IKEA Saudi Arabia: the ECB does not quote SAR; it is pegged at 3.75 per USD."""
+    sm, store = world
+    await _fetch(sm, store, _evidence("4006381333931", "375", "SAR"), "https://sa.example/p", "sa")
+    await stage.run_until_caught_up(sm, store, settle=NOW)
+    async with sm() as s:
+        assert "no_fx_rate" in (await s.execute(select(Offer))).scalar_one().flags
+    async with sm() as s:  # no SAR rate, only the dollar's
+        await fx.store(
+            s, [{"day": date.today(), "currency": "USD", "rate_per_eur": Decimal("1.25")}]
+        )
+        await s.commit()
+    assert await stage.backfill_fx(sm) == 1
+    async with sm() as s:
+        offer = (await s.execute(select(Offer))).scalar_one()
+        product = (await s.execute(select(Product))).scalar_one()
+    # 375 SAR = 100 USD = 80 EUR
+    assert offer.price_eur == Decimal("80.0000") and offer.fx_rate == Decimal("4.6875")
+    assert "fx_usd_peg" in offer.flags and "no_fx_rate" not in offer.flags
+    assert product.canonical_price_eur == Decimal("80.0000")
+
+
 def test_a_page_with_several_offers_votes_once_whatever_their_order():
     """Codex finding: a placeholder after the real price must not void the page."""
     real, placeholder = _o(1, "https://a/1", 1, "100"), _o(2, "https://a/1", 1, "0.01")
@@ -408,3 +430,33 @@ def test_a_page_with_several_offers_votes_once_whatever_their_order():
     older = _o(3, "https://a/1", 1, "50000")  # a jump to the next visit flags that visit
     flags, _ = stage.price_checks([older, *variants])
     assert flags[1] == flags[2] == {"price_jump"}
+
+
+async def test_derived_measurements_carry_the_new_flags(world):
+    sm, store = world
+    evidence = _evidence("", "105.11", "EUR", name="Campingstuhl 2 Stück", mass="5800000000 kg")
+    await _fetch(sm, store, evidence, "https://www.obi.at/p/1", "obi")
+    await stage.run_until_caught_up(sm, store, settle=NOW)
+    async with sm() as s:
+        m = (await s.execute(select(Measurement))).scalars().all()
+    assert any("implausible_price_per_mass" in x.flags for x in m)
+
+
+async def test_state_attributes_are_used_for_sources_that_turn_them_on(world):
+    from pos_coordinator.models import Source
+
+    sm, store = world
+    stage._SOURCE_OPTIONS.clear()
+    evidence = _evidence("", "9.99", "EUR", name="Kalkfarbe", dims="", mass="")
+    evidence["snippets"]["state_attributes"] = [["Inhalt in Kilogramm", "7", "kg"]]
+    async with sm() as s:
+        s.add(Source(name="lagerhaus", type="scraper", config={"state_attributes": True}))
+        s.add(Source(name="other", type="scraper", config={}))
+        await s.commit()
+    await _fetch(sm, store, evidence, "https://lagerhaus.at/p/1", "lagerhaus")
+    await _fetch(sm, store, evidence, "https://other.example/p/1", "other")
+    await stage.run_until_caught_up(sm, store, settle=NOW)
+    async with sm() as s:
+        rows = (await s.execute(select(Measurement.method, Measurement.mass_kg))).all()
+    assert rows == [("state_attributes", 7.0)]  # only the source that turned them on
+    stage._SOURCE_OPTIONS.clear()

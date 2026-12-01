@@ -545,7 +545,31 @@ ledger; only new ones cost budget.
 Exchange rates: the ECB reference rates are fetched daily. An offer in another
 currency that arrives before its rate is stored with `no_fx_rate` and converted
 (and its product's price recomputed) once the rate is there;
-`pos-coordinator fx-refresh` does both at once.
+`pos-coordinator fx-refresh` does both at once. Currencies the ECB does not quote but
+that are pegged to the US dollar (SAR, AED, QAR, OMR, BHD, JOD) are converted through
+the ECB's dollar rate; such offers carry `fx_usd_peg`.
+
+### Checks of sizes and weights
+
+Every measurement keeps its flags; flagged ones stay stored but are left out of the
+Explorer and the fits.
+
+| Flag | Meaning |
+|---|---|
+| `implausible_size` | a side longer than any product |
+| `implausible_density` | weight and box size do not fit any material (mm/cm/m mix-ups) |
+| `implausible_price_per_mass` | cheaper than half a cent per kg: the weight is too high (g or mg stored as kg) |
+| `placeholder_mass` | exactly 1 g, the filler some shops use for "unknown" |
+| `lone_small_dimension` | a single number under 3 mm: a thickness or gauge, not the size |
+| `conflicts_title` | a power of ten away from the size in the product's title |
+| `gross_lt_net`, `invalid_value` | gross below net weight; zero or negative values |
+
+Sizes also come from the title (method `title`, low confidence) when a page gives
+none, and from attributes in the page's state (method `state_attributes`). Those carry
+no owner, so they are used only for sources with *Sizes from page state* turned on
+(`"state_attributes": true`), where the state holds the page's product alone, as on
+Lagerhaus; a shop whose state lists recommendations too would mix their sizes in. New captures need a new fetch: *Discover* on a source fetches again
+every page whose last fetch is older than 20 hours.
 
 ### LLM extraction (tier 4)
 

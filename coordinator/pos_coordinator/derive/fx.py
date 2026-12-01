@@ -3,6 +3,11 @@
 Prices are converted with the rate of the fetch date; on weekends and holidays
 the ECB publishes nothing, so the latest rate before it is used (up to a week
 back). The original amount, currency and the rate used are always stored.
+
+Currencies the ECB does not quote but that are pegged to the US dollar by their
+central bank (the Saudi riyal at 3.75 since 1986, the dirham at 3.6725, ...) are
+converted through the ECB's dollar rate of the same day: rate per EUR = USD per EUR
+x the peg. Offers converted that way carry the flag `fx_usd_peg`.
 """
 
 import csv
@@ -22,6 +27,19 @@ from pos_coordinator.models import FxRate
 log = logging.getLogger(__name__)
 ECB_HIST_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"
 MAX_STALENESS = timedelta(days=7)
+# units of the currency per US dollar, fixed by its central bank
+USD_PEGS = {
+    "SAR": Decimal("3.75"),  # Saudi riyal
+    "AED": Decimal("3.6725"),  # UAE dirham
+    "QAR": Decimal("3.64"),  # Qatari riyal
+    "OMR": Decimal("0.3845"),  # Omani rial
+    "BHD": Decimal("0.376"),  # Bahraini dinar
+    "JOD": Decimal("0.709"),  # Jordanian dinar
+}
+
+
+def pegged(currency: str | None) -> bool:
+    return bool(currency) and currency.upper() in USD_PEGS
 
 
 def parse_ecb_csv(text: str) -> list[dict]:
@@ -76,6 +94,9 @@ class RateCache:
         currency = currency.upper()
         if currency == "EUR":
             return Decimal(1)
+        if currency in USD_PEGS:
+            usd = await self.rate("USD", day)
+            return None if usd is None else usd * USD_PEGS[currency]
         key = (currency, day)
         if key not in self._cache:
             row = (
