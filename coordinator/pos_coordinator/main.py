@@ -101,7 +101,9 @@ async def _derived_cmd(cmd: str) -> int:
         if not store.available():
             print(f"raw store {store.root} is not available (NAS mounted?)", file=sys.stderr)
             return 1
-        result = await stage.rebuild(sm, store)
+        from pos_coordinator.progress import Progress
+
+        result = await stage.rebuild(sm, store, progress=Progress())
         print(_json.dumps(result, indent=2, default=str))
         return 0 if result["identical"] else 2
     finally:
@@ -246,8 +248,13 @@ def main() -> None:
         out = args.out or settings.backup_dir
         if out is None:
             raise SystemExit("no backup directory: set POS_BACKUP_DIR or pass --out")
+        from pos_coordinator.progress import Progress
+
         label = args.label if args.label != "manual" else f"before-{__version__}"
+        progress = Progress()
+        progress.step(f"Writing a database backup to {out} (pg_dump; minutes for a few GB)")
         run_backup(settings.database_url, out, label, args.keep)
+        progress.step_done()
         return
     from pos_coordinator.app import create_app
 

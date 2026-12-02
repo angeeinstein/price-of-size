@@ -1,6 +1,7 @@
 """The extract stage: raw evidence -> products, offers, measurements; rebuild drill."""
 
 import hashlib
+import io
 import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -11,6 +12,7 @@ from sqlalchemy import func, select
 
 from pos_coordinator.derive import fx, stage
 from pos_coordinator.models import DeriveCursor, Measurement, Offer, Product, RawFetch
+from pos_coordinator.progress import Progress
 from pos_shared.extract.model import MeasurementCandidate
 from pos_shared.ids import uuid7
 
@@ -460,3 +462,23 @@ async def test_state_attributes_are_used_for_sources_that_turn_them_on(world):
         rows = (await s.execute(select(Measurement.method, Measurement.mass_kg))).all()
     assert rows == [("state_attributes", 7.0)]  # only the source that turned them on
     stage._SOURCE_OPTIONS.clear()
+
+
+class _Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+async def test_the_rebuild_reports_its_phases(world):
+    sm, store = world
+    for i in range(3):
+        await _fetch(sm, store, _evidence("", f"{10 + i}", "EUR", name=f"Item {i}"),
+                     f"https://a.example/p/{i}", "a")  # fmt: skip
+    await stage.run_until_caught_up(sm, store, settle=NOW)
+    out = _Tty()
+    result = await stage.rebuild(sm, store, settle=NOW, progress=Progress(stream=out, interval_s=0))
+    assert result["identical"], result
+    text = out.getvalue()
+    for phase in ("counting the derived rows", "Deleting offer", "Deriving 3 stored pages",
+                  "[100%] pages 3 of 3", "categories", "Rebuild finished"):  # fmt: skip
+        assert phase in text, (phase, text)

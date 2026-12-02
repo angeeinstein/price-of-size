@@ -16,10 +16,11 @@ import json
 import logging
 import statistics
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import zstandard
 from sqlalchemy import and_, case, delete, func, or_, select, text, update
@@ -48,6 +49,9 @@ from pos_shared.extract.model import Extraction, MeasurementCandidate
 from pos_shared.extract.pipeline import api_records, apply_title, extract_evidence
 from pos_shared.extract.price_rules import price_flags
 from pos_shared.units import UNITS_VERSION
+
+if TYPE_CHECKING:
+    from pos_coordinator.progress import Progress
 
 log = logging.getLogger(__name__)
 
@@ -325,6 +329,19 @@ async def derive_evidence(
     apply_title(ex, lang)  # last: the title's size only checks or fills what they left
     pid = await _write(session, f, ex, fx, report)
     return {pid} if pid is not None else set()
+
+
+class _Silent:
+    """A stream that drops what is written (rebuild without a progress display)."""
+
+    def write(self, _text: str) -> None:
+        pass
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
 
 
 def _provenance(f: RawFetch) -> str:
@@ -658,6 +675,7 @@ async def run_until_caught_up(
     store: RawStore,
     limit: int = 200,
     settle: timedelta = SETTLE,
+    on_batch: Callable[[BatchReport], None] | None = None,
 ) -> BatchReport:
     total = BatchReport()
     while True:
@@ -666,6 +684,8 @@ async def run_until_caught_up(
             await session.commit()
         for field in total.__dataclass_fields__:
             setattr(total, field, getattr(total, field) + getattr(r, field))
+        if on_batch is not None:
+            on_batch(total)
         if r.fetches < limit:
             return total
 
@@ -755,7 +775,9 @@ def _comparable(snap: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in snap.items() if k not in ASYNC_DERIVED}
 
 
-async def classify_until_settled(sm: async_sessionmaker[AsyncSession]) -> int:
+async def classify_until_settled(
+    sm: async_sessionmaker[AsyncSession], on_batch: Callable[[int], None] | None = None
+) -> int:
     """Classification by shop mappings over all products (in batches); part of the
     rebuild, since categories belong to the derived layer while mappings survive it."""
     from pos_coordinator.classify import shopmap
@@ -767,32 +789,70 @@ async def classify_until_settled(sm: async_sessionmaker[AsyncSession]) -> int:
             await session.commit()
         n = r["classified"] + r["withdrawn"]
         total += n
+        if on_batch is not None:
+            on_batch(total)
         if n == 0:
             return total
 
 
 async def rebuild(
-    sm: async_sessionmaker[AsyncSession], store: RawStore, settle: timedelta = SETTLE
+    sm: async_sessionmaker[AsyncSession],
+    store: RawStore,
+    settle: timedelta = SETTLE,
+    progress: "Progress | None" = None,
 ) -> dict[str, Any]:
     """The rebuild drill: drop the derived rows, derive everything again from raw, and
     report before/after. Gold labels (hand-checked) are kept: their links to derived
-    rows are cleared, their link to the raw fetch stays."""
+    rows are cleared, their link to the raw fetch stays. `progress` shows each phase
+    and the pages done (pos_coordinator.progress)."""
+    from pos_coordinator.progress import Progress
+
+    p = progress or Progress(stream=_Silent())
     started = time.monotonic()
     async with sm() as session:
+        p.step("Waiting for the derive loop to pause, counting the derived rows")
         cur = await _cursor(session)  # holds a running derive loop off until commit
         before = await snapshot(session)
+        p.step_done(", ".join(f"{k} {v:,}" for k, v in before.items() if isinstance(v, int)))
         await session.execute(update(GoldLabel).values(product_id=None, offer_id=None))
         for model in DERIVED_TABLES:
+            name = model.__tablename__
+            rows = before.get(name)
+            p.step(f"Deleting {name}" + (f" ({rows:,} rows)" if isinstance(rows, int) else ""))
             await session.execute(delete(model))
+            p.step_done()
         cur.last_received_at = cur.last_id = cur.last_error = None
         cur.processed = cur.errors = 0
         cur.version = VERSION
         cur.started_at = cur.updated_at = func.now()
+        p.step("Committing the deletion")
         await session.commit()
-    report = await run_until_caught_up(sm, store, settle=settle)
-    classified = await classify_until_settled(sm)
+        p.step_done()
+        pages = (
+            await session.execute(
+                select(func.count())
+                .select_from(RawFetch)
+                .where(
+                    RawFetch.blob_sha256.is_not(None),
+                    RawFetch.mode.in_(("http", "browser", "api")),
+                )
+            )
+        ).scalar_one()
+    p.step(f"Deriving {pages:,} stored pages again (products, offers, sizes)")
+    report = await run_until_caught_up(
+        sm, store, settle=settle, on_batch=lambda r: p.update(r.fetches, pages, "pages")
+    )
+    p.update(report.fetches, pages, "pages", force=True)
+    p.step_done(f"{report.fetches:,} pages, {report.errors:,} errors")
+    p.step("Assigning categories from the shop mappings")
+    classified = await classify_until_settled(
+        sm, on_batch=lambda n: p.update(n, None, "products classified")
+    )
+    p.step_done(f"{classified:,} products")
+    p.step("Counting the result")
     async with sm() as session:
         after = await snapshot(session)
+    p.finish("Rebuild finished")
     return {
         "before": before,
         "after": after,
