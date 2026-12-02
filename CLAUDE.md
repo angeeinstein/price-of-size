@@ -31,6 +31,9 @@ the code maps onto it and what is built so far.
   coordinator talks to the Claude API.
 - Node input is untrusted: strict pydantic schemas with `extra="forbid"`.
 - Secrets only in environment files, never in the repo.
+- Commands that can run for minutes or hours show what they are doing: each phase
+  on its own line and a live count with rate and time left where the total is
+  known (`pos_coordinator/progress.py`; install.sh has its own `progress`).
 
 ## Commands
 
