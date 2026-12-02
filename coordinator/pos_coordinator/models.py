@@ -710,7 +710,8 @@ class Measurement(Base):
     )
     id: Mapped[uuid.UUID] = pk()
     product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("product.id"), index=True)
-    offer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offer.id"))
+    # indexed: deleting offers (the rebuild) checks this reference once per offer
+    offer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offer.id"), index=True)
     fetch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     basis: Mapped[str] = mapped_column(Text, server_default="unknown")
     basis_method: Mapped[str | None] = mapped_column(Text)
@@ -798,8 +799,8 @@ class Parser(Base):
 class GoldLabel(Base):
     __tablename__ = "gold_label"
     id: Mapped[uuid.UUID] = pk()
-    product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("product.id"))
-    offer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offer.id"))
+    product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("product.id"), index=True)
+    offer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offer.id"), index=True)
     fetch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     labels: Mapped[dict[str, Any]] = mapped_column(JSONB)
     labelled_by: Mapped[str] = mapped_column(Text)
