@@ -179,6 +179,24 @@ TITLE_PACK = re.compile(
 )
 
 
+def _title_dimensions(text: str, locale: str | None):
+    """Dimensions in a title, not glued to a model code: in "Gerätehaus A6 260x260x218
+    cm" the "6 260" would read as one grouped number (62.6 m)."""
+    pos = 0
+    for _ in range(5):
+        dims = units.parse_dimensions(text[pos:], locale)
+        if dims is None:
+            return None
+        at = text.find(dims.raw, pos)
+        before = text[at - 1] if at > 0 else ""
+        # model codes are Latin letters and digits; CJK titles run the size into the
+        # name without a space ("テーブル120×80×45cm"), which is no model code
+        if not (before.isascii() and before.isalnum()):
+            return dims
+        pos = at + 1  # starts inside a word: look again from the next character
+    return None
+
+
 def title_measurement(title: str | None, locale: str | None) -> MeasurementCandidate | None:
     if not title:
         return None
@@ -186,14 +204,14 @@ def title_measurement(title: str | None, locale: str | None) -> MeasurementCandi
     cand = MeasurementCandidate(
         basis="unknown", basis_method="heuristic", method="title", confidence=TITLE_CONFIDENCE
     )
-    dims = units.parse_dimensions(text, locale)
+    dims = _title_dimensions(text, locale)
     if dims:
         cand.a_m, cand.b_m, cand.c_m = dims.a, dims.b, dims.c
         cand.raw["title_dimensions"] = dims.raw
     else:
         dm = TITLE_DIAMETER.search(text)
         q = units.parse_quantity(dm.group(1), "length", locale) if dm else None
-        if q:
+        if q and q.value <= TITLE_MAX_DIAMETER_M:
             cand.a_m = q.value
             cand.raw["title_diameter"] = dm.group(1)
     for mm in [] if TITLE_PACK.search(text) else TITLE_MASS.finditer(text):
@@ -208,15 +226,20 @@ def title_measurement(title: str | None, locale: str | None) -> MeasurementCandi
     return cand if cand.has_size else None
 
 
-def _power_of_ten_apart(a: float | None, b: float | None) -> bool:
-    """A factor of about 10, 100, 1000, ... between two values: a unit slip."""
+def _power_of_ten_apart(a: float | None, b: float | None, min_exponent: int = 1) -> bool:
+    """A factor of about 10**k (k >= min_exponent) between two values: a unit slip."""
     if not a or not b or a <= 0 or b <= 0:
         return False
-    ratio = max(a, b) / min(a, b)
-    if ratio < 8:
-        return False
-    exponent = math.log10(ratio)
-    return abs(exponent - round(exponent)) < 0.12
+    exponent = math.log10(max(a, b) / min(a, b))
+    k = round(exponent)
+    return k >= min_exponent and abs(exponent - k) < 0.12
+
+
+# Lengths slip by 10 (mm/cm), 100 (cm/m) or 1000 (mm/m); masses by 1000 (g/kg) or more.
+# A factor of 10 or 100 between a title's mass and the page's is a coincidence: the
+# title's number is often a load ("Lenkrolle Ø 80 mm 50 kg", "Schirmständer 150 kg").
+MASS_SLIP_MIN_EXPONENT = 3
+TITLE_MAX_DIAMETER_M = 10.0  # "Haftscheibe Ø 125 m" means mm: a typo, not a size
 
 
 def check_against_title(
@@ -234,10 +257,16 @@ def check_against_title(
         # Axes of unknown rank on either side ("Breite: 10 cm" of a "100 x 10 x 5 cm"
         # board, a diameter of a 1 m pipe): a slip only when no axis matches any of
         # the title's, every one a power of ten off
-        size_slip = bool(axes and title_axes) and all(
-            _power_of_ten_apart(v, t) for v in axes for t in title_axes
+        # a diameter alone may be any axis: compared only with a page giving two or
+        # more ("Rundstab 1900 mm ⌀ 20 mm" with "Länge 1.9 m" is no slip)
+        comparable = len(axes) >= 2 or "title_diameter" not in title.raw
+        size_slip = (
+            comparable
+            and bool(axes and title_axes)
+            and all(_power_of_ten_apart(v, t) for v in axes for t in title_axes)
         )
-        if size_slip or _power_of_ten_apart(c.mass_kg, title.mass_kg):
+        mass_slip = _power_of_ten_apart(c.mass_kg, title.mass_kg, MASS_SLIP_MIN_EXPONENT)
+        if size_slip or mass_slip:
             c.flags.append("conflicts_title")
     title_dims = sum(v is not None for v in (title.a_m, title.b_m, title.c_m))
     best_dims = max((sum(v is not None for v in (c.a_m, c.b_m, c.c_m)) for c in own), default=0)
