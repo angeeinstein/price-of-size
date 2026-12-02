@@ -137,3 +137,24 @@ def test_the_title_comes_after_the_stronger_tiers():
     apply_title(ex, "de")
     assert [m.method for m in ex.measurements] == ["title"]
     assert [m.method for m in extract_evidence(evidence).measurements] == ["title"]
+
+
+@pytest.mark.parametrize(
+    ("title", "axes", "mass", "flagged"),
+    [
+        # cases from the first rebuild (live data, 2026-12)
+        ("Melkfett Eutra 500 g", (), 500.0, True),  # g stored as kg: x1000
+        ("Wagner Lenkrolle RO 1580 Ø 80 mm 50 kg", (0.12, 0.107, 0.08), 0.391, False),  # a load
+        ("Doppler Schirmständer LIFE 150 kg Befüllbar", (0.9, 0.9, 0.22), 16.8, False),
+        ("FN Neuhofer Rundstab Buche glatt 1900 mm ⌀ 20 mm", (1.9,), None, False),
+        ("KWB Klett-Haftscheibe gelocht K320 Ø 125 m", (0.125,), None, False),  # title typo
+        ("BigDean 2X Blumentopf XXL Durchmesser 60 Cm", (5.8, 5.8, 5.2), None, True),
+        ("BIOHORT Gerätehaus A6 260x260x218 cm", (0.245,), None, True),  # a stray number
+    ],
+)
+def test_title_conflicts_from_the_first_rebuild(title, axes, mass, flagged):
+    a, b, c = (list(axes) + [None, None, None])[:3]
+    cand = MeasurementCandidate(basis="product", basis_method="labelled", a_m=a, b_m=b,
+                                c_m=c, mass_kg=mass, method="spec_table")  # fmt: skip
+    spectext.check_against_title([cand], spectext.title_measurement(title, "de"))
+    assert ("conflicts_title" in cand.flags) is flagged
