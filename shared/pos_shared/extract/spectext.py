@@ -188,7 +188,10 @@ def _title_dimensions(text: str, locale: str | None):
         if dims is None:
             return None
         at = text.find(dims.raw, pos)
-        if at <= 0 or not text[at - 1].isalnum():
+        before = text[at - 1] if at > 0 else ""
+        # model codes are Latin letters and digits; CJK titles run the size into the
+        # name without a space ("テーブル120×80×45cm"), which is no model code
+        if not (before.isascii() and before.isalnum()):
             return dims
         pos = at + 1  # starts inside a word: look again from the next character
     return None
