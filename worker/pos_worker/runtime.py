@@ -235,8 +235,8 @@ class Worker:
     async def _resource_loop(self) -> None:
         while True:
             await asyncio.sleep(self.settings.resource_poll_s)
-            try:
-                self._release_memory()
+            try:  # off the event loop: a garbage collection of a large heap takes a while
+                await asyncio.to_thread(self._release_memory)
             except Exception:
                 log.exception("releasing memory failed")
             try:
@@ -477,6 +477,8 @@ class Worker:
             return 0
         requested_at = time.monotonic()  # conservative: the lease started no earlier
         jobs = await self.client.lease(types, free)
+        if jobs:
+            self._trimmed = False  # work again: trim at the next idle poll, however short
         for job in jobs:
             task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
             renew_at = requested_at + _renew_after(job.lease_seconds)

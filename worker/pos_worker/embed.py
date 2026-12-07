@@ -110,10 +110,16 @@ def load() -> Model:
 def unload_if_idle(idle_s: float = IDLE_UNLOAD_S) -> bool:
     """Drop the model when no embed job used it for `idle_s`; True if it was dropped."""
     global _MODEL
-    with _LOCK:
+    # never wait for the lock: a job may be loading (or downloading) the model, and
+    # waiting would hold up the caller for that long
+    if not _LOCK.acquire(blocking=False):
+        return False
+    try:
         if _MODEL is None or time.monotonic() - _LAST_USED < idle_s:
             return False
         _MODEL = None
+    finally:
+        _LOCK.release()
     memory.trim()
     log.info("embedding model unloaded after %.0f s idle", idle_s)
     return True
