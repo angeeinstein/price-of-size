@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from pos_shared import api, exchange, signing
+from pos_shared import api, exchange, memory, signing
 from pos_shared.version import API_VERSION, __version__, is_compatible
 from pos_worker import cgroup, embed, identity, quiet
 from pos_worker.client import CoordinatorClient, CoordinatorError, IncompatibleCoordinator
@@ -99,6 +99,7 @@ class Worker:
         self.quiet_tz = quiet.zone(settings.timezone)
         self._was_quiet = False
         self._batch_size = settings.result_batch_size
+        self._trimmed = False
         self._stop = asyncio.Event()
         self._capacity_freed = asyncio.Event()
         self._result_ready = asyncio.Event()
@@ -221,9 +222,23 @@ class Worker:
             browser_capable="fetch_browser" in self.handlers,
         )
 
+    def _release_memory(self) -> None:
+        """Idle: the embedding model goes after a few minutes without embed jobs, and
+        once the node has nothing to do, freed memory goes back to the system."""
+        embed.unload_if_idle()
+        if self.active:
+            self._trimmed = False
+        elif not self._trimmed:
+            memory.trim()
+            self._trimmed = True
+
     async def _resource_loop(self) -> None:
         while True:
             await asyncio.sleep(self.settings.resource_poll_s)
+            try:  # off the event loop: a garbage collection of a large heap takes a while
+                await asyncio.to_thread(self._release_memory)
+            except Exception:
+                log.exception("releasing memory failed")
             try:
                 self.limits = self._read_limits()
             except Exception:
@@ -462,6 +477,8 @@ class Worker:
             return 0
         requested_at = time.monotonic()  # conservative: the lease started no earlier
         jobs = await self.client.lease(types, free)
+        if jobs:
+            self._trimmed = False  # work again: trim at the next idle poll, however short
         for job in jobs:
             task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
             renew_at = requested_at + _renew_after(job.lease_seconds)

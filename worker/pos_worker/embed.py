@@ -11,12 +11,13 @@ import hashlib
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 
 import httpx
 import numpy as np
 
-from pos_shared import api, embedding
+from pos_shared import api, embedding, memory
 from pos_worker.handlers import JobContext, done, handler
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,10 @@ MODEL_DIR: Path = Path(os.environ.get("POS_WORKER_STATE_DIR", "/var/lib/pos-work
 _LOCK = threading.Lock()
 _SEM: asyncio.Semaphore | None = None
 _MODEL = None
+_LAST_USED = 0.0
+# The model (several hundred MB with its runtime) leaves memory after this long
+# without embed jobs; the next job loads it again from disk in a few seconds.
+IDLE_UNLOAD_S = 300.0
 
 
 def set_model_dir(path: Path) -> None:
@@ -72,6 +77,8 @@ class Model:
         self.tok.enable_truncation(max_length=embedding.MAX_TOKENS)
         self.tok.enable_padding(pad_id=1, pad_token="<pad>")
         opts = ort.SessionOptions()
+        # no memory arena: it keeps the peak of every batch for good
+        opts.enable_cpu_mem_arena = False
         self.session = ort.InferenceSession(
             str(root / "onnx/model.onnx"), opts, providers=["CPUExecutionProvider"]
         )
@@ -91,11 +98,31 @@ class Model:
 
 
 def load() -> Model:
-    global _MODEL
+    global _MODEL, _LAST_USED
     with _LOCK:
         if _MODEL is None:
             _MODEL = Model(ensure_files())
+            log.info("embedding model loaded")
+        _LAST_USED = time.monotonic()
         return _MODEL
+
+
+def unload_if_idle(idle_s: float = IDLE_UNLOAD_S) -> bool:
+    """Drop the model when no embed job used it for `idle_s`; True if it was dropped."""
+    global _MODEL
+    # never wait for the lock: a job may be loading (or downloading) the model, and
+    # waiting would hold up the caller for that long
+    if not _LOCK.acquire(blocking=False):
+        return False
+    try:
+        if _MODEL is None or time.monotonic() - _LAST_USED < idle_s:
+            return False
+        _MODEL = None
+    finally:
+        _LOCK.release()
+    memory.trim()
+    log.info("embedding model unloaded after %.0f s idle", idle_s)
+    return True
 
 
 @handler("embed")

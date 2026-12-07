@@ -74,11 +74,34 @@ class Examples:
     vectors: np.ndarray  # (n, DIM) float32
     loaded_at: float
     generation: int | None = None  # the generation they were loaded for
+    labels: tuple[int, str | None] | None = None  # _labels() when they were loaded
 
     @property
     def epoch(self) -> int:
         n = max(len(self.node_ids), 1)
         return int(math.log(n) / math.log(EPOCH_GROWTH))
+
+
+# The training population: current label classifications of products with a vector
+# under the current model. Its count grows with labelled products that get their
+# vector later; every new, corrected or promoted label is a new classification row
+# with a newer (time-ordered UUIDv7) id. A change in either changes the example set,
+# also when the count stays the same: a shop mapping promoted to an LLM label leaves
+# the per-group sample (Codex).
+_LABELS_SQL = """
+    SELECT count(*), max(c.id::text) FROM classification c
+    JOIN embedding e ON e.product_id = c.product_id AND e.model = :mk
+    WHERE c.is_current AND c.tier = ANY(CAST(:t AS text[]))
+"""
+
+
+async def _labels(session: AsyncSession) -> tuple[int, str | None]:
+    row = (
+        await session.execute(
+            text(_LABELS_SQL), {"t": list(common.LABEL_TIERS), "mk": embedding.MODEL_KEY}
+        )
+    ).one()
+    return (row[0], row[1])
 
 
 _examples: Examples | None = None
@@ -99,6 +122,7 @@ async def examples(
             and (generation is None or _examples.generation == generation)
         ):
             return _examples
+        label_count = await _labels(session)
         rows = (
             await session.execute(
                 text(_EXAMPLES_SQL),
@@ -131,8 +155,21 @@ async def examples(
             vectors=common.stack([vecs[k[0]] for k in kept]),
             loaded_at=time.monotonic(),
             generation=generation,
+            labels=label_count,
         )
         return _examples
+
+
+def release_if_idle() -> bool:
+    """Drop the example vectors once they have outlived EXAMPLES_TTL_S (the next use
+    loads them again): up to MAX_EXAMPLES vectors need not stay in memory while idle."""
+    global _examples
+    if _examples is None or _lock.locked():
+        return False
+    if time.monotonic() - _examples.loaded_at < EXAMPLES_TTL_S:
+        return False
+    _examples = None
+    return True
 
 
 def version(ex: Examples, gen: int) -> str:
@@ -186,18 +223,45 @@ _TODO_SQL = """
 """
 
 
+# What the last loaded example set stood for: (generation, _labels(), version). While
+# the first two are unchanged the version is too, so an idle round can see that nothing needs
+# classifying without loading (or keeping) up to MAX_EXAMPLES vectors.
+_known: tuple[int, tuple[int, str | None] | None, str] | None = None
+
+
+def _fresh(gen: int) -> bool:
+    ex = _examples
+    return (
+        ex is not None and ex.generation == gen and time.monotonic() - ex.loaded_at < EXAMPLES_TTL_S
+    )
+
+
 async def classify(session: AsyncSession, limit: int = PER_ROUND) -> dict[str, int]:
     """Classify up to `limit` products that have no classification yet (or a k-NN
     one from another version)."""
+    global _known
     out = {"knn_classified": 0, "knn_unsure": 0}
     if not await common.try_lock(session, "knn"):
         return out  # another coordinator is at it
     cfg = await runtime_settings.get_all(session)
     gen = int(cfg["classification_generation"])
+    if (
+        not _fresh(gen)
+        and _known is not None
+        and _known[0] == gen
+        and await _labels(session) == _known[1]
+    ):
+        todo = await session.execute(
+            text(_TODO_SQL).columns(vector=Vector()),
+            {"mk": embedding.MODEL_KEY, "v": _known[2], "limit": 1},
+        )
+        if todo.first() is None:
+            return out  # nothing to classify: the examples need not be loaded
     ex = await examples(session, generation=gen)
     if len(ex.node_ids) < MIN_EXAMPLES:
         return out
     v = version(ex, gen)
+    _known = (gen, ex.labels, v)  # what this example set was loaded with
     threshold = float(cfg["classify_knn_min_confidence"])
     rows = (
         await session.execute(

@@ -3,6 +3,7 @@ file exchange with the coordinator's own node agent."""
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 from sqlalchemy import text
@@ -193,6 +194,7 @@ async def loop(
     key=None,
     offline_after_s: float = 90.0,
 ) -> None:
+    last_trim = 0.0
     while True:
         try:
             await run_once(sm, agent_dir, key, offline_after_s)
@@ -200,4 +202,23 @@ async def loop(
             raise
         except Exception:  # keep the loop alive; the next round retries
             log.exception("maintenance round failed")
+        if time.monotonic() - last_trim >= TRIM_INTERVAL_S:
+            last_trim = time.monotonic()
+            _release_memory()
         await asyncio.sleep(interval_s)
+
+
+TRIM_INTERVAL_S = 300.0
+
+
+def _release_memory() -> None:
+    """Caches that outlived their use go, and freed heap goes back to the system (a
+    rebuild or a classification round leaves the process at its peak otherwise)."""
+    from pos_coordinator.classify import knn
+    from pos_shared import memory
+
+    try:
+        knn.release_if_idle()
+        memory.trim()
+    except Exception:  # noqa: BLE001 - best effort
+        log.debug("releasing memory failed", exc_info=True)

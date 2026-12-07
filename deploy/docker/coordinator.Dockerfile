@@ -42,6 +42,9 @@ COPY --from=build /app/.venv /app/.venv
 COPY --from=panel /panel/dist /app/panel
 COPY alembic.ini /app/alembic.ini
 COPY migrations /app/migrations
+# MALLOC_ARENA_MAX: few allocator arenas, so memory freed after a busy phase can
+# go back to the system (pos_shared/memory.py)
+ENV MALLOC_ARENA_MAX=2
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 POS_ALEMBIC_INI=/app/alembic.ini
 WORKDIR /app
 USER pos

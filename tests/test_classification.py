@@ -182,12 +182,34 @@ async def test_knn_classifies_what_its_neighbours_agree_on(sessionmaker, monkeyp
         assert not guess.is_current and guess.taxonomy_node_id == shelf
         assert guess.confidence == pytest.approx(0.75, abs=0.01)
         assert await knn.classify(s) == {"knn_classified": 0, "knn_unsure": 0}  # done
+    # idle with the examples expired: nothing to classify, so they are not loaded again
+    # (the idle release can drop them; Codex)
+    knn._examples.loaded_at -= knn.EXAMPLES_TTL_S + 1
+    async with sessionmaker() as s:
+        assert await knn.classify(s) == {"knn_classified": 0, "knn_unsure": 0}
+    assert knn.release_if_idle() is True
+    async with sessionmaker() as s:
+        assert await knn.classify(s) == {"knn_classified": 0, "knn_unsure": 0}
+    assert knn._examples is None  # still not loaded: nothing changed
     # a new generation runs the classifier again
     await _set(sessionmaker, "classification_generation", 1)
     async with sessionmaker() as s:
         assert sum((await knn.classify(s)).values()) == 2
         await s.commit()
     assert "/g1/" in (await _current(sessionmaker, sure)).classifier_version
+    # a new label arrives while a fresh example set is cached: once that expires, the
+    # change must still be seen and the examples loaded again (Codex)
+    async with sessionmaker() as s:
+        await knn.examples(s, refresh=True, generation=1)  # a fresh set, as after work
+        await common.assign(s, unsure, shelf, "manual", 1.0, "test")
+        await s.commit()
+    async with sessionmaker() as s:
+        await knn.classify(s)  # fresh cache: reused, still the old label count
+    knn._examples.loaded_at -= knn.EXAMPLES_TTL_S + 1
+    knn.release_if_idle()
+    async with sessionmaker() as s:
+        await knn.classify(s)
+    assert knn._examples is not None  # the new label was noticed: loaded again
 
 
 async def test_knn_evaluation(sessionmaker, monkeypatch):
@@ -708,3 +730,27 @@ async def test_a_fresh_mapping_classifies_before_single_picks_are_asked(sessionm
             .all()
         )
     assert tiers == ["shop_mapping"] * 3
+
+
+async def test_the_knn_population_counts_labels_once_they_have_a_vector(sessionmaker, monkeypatch):
+    """Codex: labelled products embedded later grow the example set without a new label;
+    the idle shortcut must see that as a change."""
+    shelf, _ = await _labelled_world(sessionmaker, monkeypatch)
+    await _embed_all(sessionmaker)
+    async with sessionmaker() as s:
+        before = await knn._labels(s)
+    (late,) = await _products(sessionmaker, ["Regal Kiefer"], prefix="late")
+    async with sessionmaker() as s:
+        await common.assign(s, late, shelf, "shop_mapping", 1.0, "test")
+        await s.commit()
+        assert await knn._labels(s) == before  # labelled, but no vector yet
+    await _embed_all(sessionmaker)
+    async with sessionmaker() as s:
+        grown = await knn._labels(s)
+        assert grown[0] == before[0] + 1  # now part of the training population
+        # Codex: a shop mapping promoted to an LLM label keeps the count, but leaves the
+        # per-group sample, so the example set changes
+        await common.assign(s, late, shelf, "llm", 0.9, "test")
+        await s.commit()
+        promoted = await knn._labels(s)
+        assert promoted[0] == grown[0] and promoted != grown

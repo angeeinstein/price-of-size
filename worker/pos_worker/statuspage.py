@@ -14,6 +14,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from pos_shared import memory
 from pos_shared.version import __version__
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ def snapshot(w: "Worker") -> dict[str, Any]:
             "mem_used_mb": round(lim.mem_used / 2**20) if lim.mem_used else None,
             "load": lim.load,
             "disk_free_gb": round(lim.disk_free / 2**30, 1) if lim.disk_free else None,
+            "worker_mb": round(rss / 2**20) if (rss := memory.rss_bytes()) else None,
         },
         "recent_log": list(w.log_buffer.lines)[-15:] if w.log_buffer else [],
     }
@@ -114,7 +116,8 @@ def render(snap: dict[str, Any]) -> str:
     load = res["load"] if res["load"] is not None else "?"
     machine = (
         f"{res['cpus']:g} CPUs, {res['mem_used_mb'] or '?'} of {res['mem_limit_mb'] or '?'} "
-        f"MB RAM, load {load}, {res['disk_free_gb'] or '?'} GB free"
+        f"MB RAM (the worker itself {res.get('worker_mb') or '?'} MB), load {load}, "
+        f"{res['disk_free_gb'] or '?'} GB free"
     )
     rows = [
         ("Node", node),
