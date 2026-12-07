@@ -730,3 +730,20 @@ async def test_a_fresh_mapping_classifies_before_single_picks_are_asked(sessionm
             .all()
         )
     assert tiers == ["shop_mapping"] * 3
+
+
+async def test_the_knn_population_counts_labels_once_they_have_a_vector(sessionmaker, monkeypatch):
+    """Codex: labelled products embedded later grow the example set without a new label;
+    the idle shortcut must see that as a change."""
+    shelf, _ = await _labelled_world(sessionmaker, monkeypatch)
+    await _embed_all(sessionmaker)
+    async with sessionmaker() as s:
+        before = await knn._labels(s)
+    (late,) = await _products(sessionmaker, ["Regal Kiefer"], prefix="late")
+    async with sessionmaker() as s:
+        await common.assign(s, late, shelf, "manual", 1.0, "test")
+        await s.commit()
+        assert await knn._labels(s) == before  # labelled, but no vector yet
+    await _embed_all(sessionmaker)
+    async with sessionmaker() as s:
+        assert await knn._labels(s) == before + 1  # now part of the training population

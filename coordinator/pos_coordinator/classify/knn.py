@@ -82,13 +82,22 @@ class Examples:
         return int(math.log(n) / math.log(EPOCH_GROWTH))
 
 
-_LABELS_SQL = (
-    "SELECT count(*) FROM classification WHERE is_current AND tier = ANY(CAST(:t AS text[]))"
-)
+# The training population: current label classifications of products with a vector
+# under the current model. It grows with new labels and with labelled products that
+# get their vector later, and both change the example set.
+_LABELS_SQL = """
+    SELECT count(*) FROM classification c
+    JOIN embedding e ON e.product_id = c.product_id AND e.model = :mk
+    WHERE c.is_current AND c.tier = ANY(CAST(:t AS text[]))
+"""
 
 
 async def _labels(session: AsyncSession) -> int:
-    return (await session.execute(text(_LABELS_SQL), {"t": list(common.LABEL_TIERS)})).scalar_one()
+    return (
+        await session.execute(
+            text(_LABELS_SQL), {"t": list(common.LABEL_TIERS), "mk": embedding.MODEL_KEY}
+        )
+    ).scalar_one()
 
 
 _examples: Examples | None = None
