@@ -182,6 +182,15 @@ async def test_knn_classifies_what_its_neighbours_agree_on(sessionmaker, monkeyp
         assert not guess.is_current and guess.taxonomy_node_id == shelf
         assert guess.confidence == pytest.approx(0.75, abs=0.01)
         assert await knn.classify(s) == {"knn_classified": 0, "knn_unsure": 0}  # done
+    # idle with the examples expired: nothing to classify, so they are not loaded again
+    # (the idle release can drop them; Codex)
+    knn._examples.loaded_at -= knn.EXAMPLES_TTL_S + 1
+    async with sessionmaker() as s:
+        assert await knn.classify(s) == {"knn_classified": 0, "knn_unsure": 0}
+    assert knn.release_if_idle() is True
+    async with sessionmaker() as s:
+        assert await knn.classify(s) == {"knn_classified": 0, "knn_unsure": 0}
+    assert knn._examples is None  # still not loaded: nothing changed
     # a new generation runs the classifier again
     await _set(sessionmaker, "classification_generation", 1)
     async with sessionmaker() as s:
