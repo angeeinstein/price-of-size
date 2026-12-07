@@ -74,7 +74,7 @@ class Examples:
     vectors: np.ndarray  # (n, DIM) float32
     loaded_at: float
     generation: int | None = None  # the generation they were loaded for
-    labels: int = -1  # current label classifications counted when they were loaded
+    labels: tuple[int, str | None] | None = None  # _labels() when they were loaded
 
     @property
     def epoch(self) -> int:
@@ -83,21 +83,25 @@ class Examples:
 
 
 # The training population: current label classifications of products with a vector
-# under the current model. It grows with new labels and with labelled products that
-# get their vector later, and both change the example set.
+# under the current model. Its count grows with labelled products that get their
+# vector later; every new, corrected or promoted label is a new classification row
+# with a newer (time-ordered UUIDv7) id. A change in either changes the example set,
+# also when the count stays the same: a shop mapping promoted to an LLM label leaves
+# the per-group sample (Codex).
 _LABELS_SQL = """
-    SELECT count(*) FROM classification c
+    SELECT count(*), max(c.id::text) FROM classification c
     JOIN embedding e ON e.product_id = c.product_id AND e.model = :mk
     WHERE c.is_current AND c.tier = ANY(CAST(:t AS text[]))
 """
 
 
-async def _labels(session: AsyncSession) -> int:
-    return (
+async def _labels(session: AsyncSession) -> tuple[int, str | None]:
+    row = (
         await session.execute(
             text(_LABELS_SQL), {"t": list(common.LABEL_TIERS), "mk": embedding.MODEL_KEY}
         )
-    ).scalar_one()
+    ).one()
+    return (row[0], row[1])
 
 
 _examples: Examples | None = None
@@ -219,10 +223,10 @@ _TODO_SQL = """
 """
 
 
-# What the last loaded example set stood for: (generation, label count, version). While
-# both are unchanged the version is too, so an idle round can see that nothing needs
+# What the last loaded example set stood for: (generation, _labels(), version). While
+# the first two are unchanged the version is too, so an idle round can see that nothing needs
 # classifying without loading (or keeping) up to MAX_EXAMPLES vectors.
-_known: tuple[int, int, str] | None = None
+_known: tuple[int, tuple[int, str | None] | None, str] | None = None
 
 
 def _fresh(gen: int) -> bool:

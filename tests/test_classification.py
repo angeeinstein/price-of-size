@@ -741,9 +741,16 @@ async def test_the_knn_population_counts_labels_once_they_have_a_vector(sessionm
         before = await knn._labels(s)
     (late,) = await _products(sessionmaker, ["Regal Kiefer"], prefix="late")
     async with sessionmaker() as s:
-        await common.assign(s, late, shelf, "manual", 1.0, "test")
+        await common.assign(s, late, shelf, "shop_mapping", 1.0, "test")
         await s.commit()
         assert await knn._labels(s) == before  # labelled, but no vector yet
     await _embed_all(sessionmaker)
     async with sessionmaker() as s:
-        assert await knn._labels(s) == before + 1  # now part of the training population
+        grown = await knn._labels(s)
+        assert grown[0] == before[0] + 1  # now part of the training population
+        # Codex: a shop mapping promoted to an LLM label keeps the count, but leaves the
+        # per-group sample, so the example set changes
+        await common.assign(s, late, shelf, "llm", 0.9, "test")
+        await s.commit()
+        promoted = await knn._labels(s)
+        assert promoted[0] == grown[0] and promoted != grown
