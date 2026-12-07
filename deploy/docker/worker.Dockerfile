@@ -25,6 +25,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN groupadd --gid 10001 pos && useradd --uid 10001 --gid pos --no-create-home --shell /usr/sbin/nologin pos \
     && install -d -o pos -g pos /var/lib/pos-worker /var/lib/pos-worker-exchange
 COPY --from=build /app/.venv /app/.venv
+# MALLOC_ARENA_MAX: few allocator arenas, so memory freed after a busy phase can
+# go back to the system (pos_shared/memory.py)
+ENV MALLOC_ARENA_MAX=2
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 \
     POS_WORKER_STATE_DIR=/var/lib/pos-worker
 WORKDIR /var/lib/pos-worker

@@ -135,6 +135,18 @@ async def examples(
         return _examples
 
 
+def release_if_idle() -> bool:
+    """Drop the example vectors once they have outlived EXAMPLES_TTL_S (the next use
+    loads them again): up to MAX_EXAMPLES vectors need not stay in memory while idle."""
+    global _examples
+    if _examples is None or _lock.locked():
+        return False
+    if time.monotonic() - _examples.loaded_at < EXAMPLES_TTL_S:
+        return False
+    _examples = None
+    return True
+
+
 def version(ex: Examples, gen: int) -> str:
     return f"{METHOD}/k{K}/{embedding.MODEL_KEY}/g{gen}/e{ex.epoch}"
 

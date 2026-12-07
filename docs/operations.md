@@ -157,6 +157,12 @@ machine's CPUs and RAM, and the last log lines. No secrets and no controls (thos
 in the panel). `POS_WORKER_STATUS_PORT=0` in the node's environment turns it off.
 The panel's Nodes page links it for nodes seen from a LAN address.
 
+Idle memory: the embedding model (about 830 MB) is loaded for embed jobs and dropped
+again after 5 minutes without one; an idle worker and the coordinator hand freed
+memory back to the system (glibc `malloc_trim`, `MALLOC_ARENA_MAX=2` in the images).
+The status page shows the worker's own memory next to the machine's. Proxmox counts
+the container's file cache as used memory too; it is given back when needed.
+
 ### Local settings of a node: quiet hours and caps
 
 Whoever owns a node's machine and connection decides; these lines in the node's
