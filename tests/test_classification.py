@@ -197,6 +197,19 @@ async def test_knn_classifies_what_its_neighbours_agree_on(sessionmaker, monkeyp
         assert sum((await knn.classify(s)).values()) == 2
         await s.commit()
     assert "/g1/" in (await _current(sessionmaker, sure)).classifier_version
+    # a new label arrives while a fresh example set is cached: once that expires, the
+    # change must still be seen and the examples loaded again (Codex)
+    async with sessionmaker() as s:
+        await knn.examples(s, refresh=True, generation=1)  # a fresh set, as after work
+        await common.assign(s, unsure, shelf, "manual", 1.0, "test")
+        await s.commit()
+    async with sessionmaker() as s:
+        await knn.classify(s)  # fresh cache: reused, still the old label count
+    knn._examples.loaded_at -= knn.EXAMPLES_TTL_S + 1
+    knn.release_if_idle()
+    async with sessionmaker() as s:
+        await knn.classify(s)
+    assert knn._examples is not None  # the new label was noticed: loaded again
 
 
 async def test_knn_evaluation(sessionmaker, monkeypatch):

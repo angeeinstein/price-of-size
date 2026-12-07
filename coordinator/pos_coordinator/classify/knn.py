@@ -74,11 +74,21 @@ class Examples:
     vectors: np.ndarray  # (n, DIM) float32
     loaded_at: float
     generation: int | None = None  # the generation they were loaded for
+    labels: int = -1  # current label classifications counted when they were loaded
 
     @property
     def epoch(self) -> int:
         n = max(len(self.node_ids), 1)
         return int(math.log(n) / math.log(EPOCH_GROWTH))
+
+
+_LABELS_SQL = (
+    "SELECT count(*) FROM classification WHERE is_current AND tier = ANY(CAST(:t AS text[]))"
+)
+
+
+async def _labels(session: AsyncSession) -> int:
+    return (await session.execute(text(_LABELS_SQL), {"t": list(common.LABEL_TIERS)})).scalar_one()
 
 
 _examples: Examples | None = None
@@ -99,6 +109,7 @@ async def examples(
             and (generation is None or _examples.generation == generation)
         ):
             return _examples
+        label_count = await _labels(session)
         rows = (
             await session.execute(
                 text(_EXAMPLES_SQL),
@@ -131,6 +142,7 @@ async def examples(
             vectors=common.stack([vecs[k[0]] for k in kept]),
             loaded_at=time.monotonic(),
             generation=generation,
+            labels=label_count,
         )
         return _examples
 
@@ -203,20 +215,12 @@ _TODO_SQL = """
 # classifying without loading (or keeping) up to MAX_EXAMPLES vectors.
 _known: tuple[int, int, str] | None = None
 
-_LABELS_SQL = (
-    "SELECT count(*) FROM classification WHERE is_current AND tier = ANY(CAST(:t AS text[]))"
-)
-
 
 def _fresh(gen: int) -> bool:
     ex = _examples
     return (
         ex is not None and ex.generation == gen and time.monotonic() - ex.loaded_at < EXAMPLES_TTL_S
     )
-
-
-async def _labels(session: AsyncSession) -> int:
-    return (await session.execute(text(_LABELS_SQL), {"t": list(common.LABEL_TIERS)})).scalar_one()
 
 
 async def classify(session: AsyncSession, limit: int = PER_ROUND) -> dict[str, int]:
@@ -228,21 +232,23 @@ async def classify(session: AsyncSession, limit: int = PER_ROUND) -> dict[str, i
         return out  # another coordinator is at it
     cfg = await runtime_settings.get_all(session)
     gen = int(cfg["classification_generation"])
-    labels = None
-    if not _fresh(gen) and _known is not None and _known[0] == gen:
-        labels = await _labels(session)
-        if labels == _known[1]:
-            todo = await session.execute(
-                text(_TODO_SQL).columns(vector=Vector()),
-                {"mk": embedding.MODEL_KEY, "v": _known[2], "limit": 1},
-            )
-            if todo.first() is None:
-                return out  # nothing to classify: the examples need not be loaded
+    if (
+        not _fresh(gen)
+        and _known is not None
+        and _known[0] == gen
+        and await _labels(session) == _known[1]
+    ):
+        todo = await session.execute(
+            text(_TODO_SQL).columns(vector=Vector()),
+            {"mk": embedding.MODEL_KEY, "v": _known[2], "limit": 1},
+        )
+        if todo.first() is None:
+            return out  # nothing to classify: the examples need not be loaded
     ex = await examples(session, generation=gen)
     if len(ex.node_ids) < MIN_EXAMPLES:
         return out
     v = version(ex, gen)
-    _known = (gen, labels if labels is not None else await _labels(session), v)
+    _known = (gen, ex.labels, v)  # what this example set was loaded with
     threshold = float(cfg["classify_knn_min_confidence"])
     rows = (
         await session.execute(
