@@ -1013,12 +1013,33 @@ echo "backup ok: $f ($(stat -c %s "$f") bytes)"
 EOF
 }
 
+# The dump directory, owned by postgres. A share mounted into an unprivileged LXC (NFS)
+# refuses chown from the container: there the directory is fine if postgres may write
+# to it, and one made by root is made again by postgres when the parent allows it.
+db_backup_dir() {  # db_backup_dir DIR
+  local dir=$1
+  install -d -o postgres -g postgres -m 0750 "$dir" 2>/dev/null && return 0
+  su postgres -c "test -w '$dir' && test -x '$dir'" 2>/dev/null && return 0
+  # made by root (or not at all): postgres makes it, the parent opened for a moment
+  if rmdir "$dir" 2>/dev/null || [[ ! -e "$dir" ]]; then
+    local parent mode made=""
+    parent=$(dirname "$dir")
+    mode=$(stat -c %a "$parent")
+    if chmod 0777 "$parent" 2>/dev/null; then
+      if su postgres -c "mkdir -m 0750 '$dir'" 2>/dev/null; then made=1; fi
+      chmod "$mode" "$parent"
+      [[ -z "$made" ]] || return 0
+    fi
+  fi
+  die "postgres may not write to $dir and the share refuses to hand it over; create it as postgres (docs/operations.md, Backups)"
+}
+
 install_db_backups() {
   local v=$1
   ask BACKUP_DIR "Backup directory" "/srv/pos/backups"
   local db_backups=$BACKUP_DIR/database
-  install -d -m 0755 "$BACKUP_DIR"
-  install -d -o postgres -g postgres -m 0750 "$db_backups"
+  [[ -d "$BACKUP_DIR" ]] || install -d -m 0755 "$BACKUP_DIR"
+  db_backup_dir "$db_backups"
   local data
   data=$(su postgres -c "psql -Atc 'show data_directory'" 2>/dev/null || true)
   if [[ -n "$data" && -d "$data" && $(stat -c %d "$db_backups") == $(stat -c %d "$data") ]]; then

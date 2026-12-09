@@ -718,10 +718,11 @@ sudo chmod 600 /etc/pos/coordinator.env
   the coordinator: otherwise the dumps land on the database's own disk (14 dumps
   of a 6 GB database are about 28 GB). `findmnt /srv/pos/backups` shows whether it
   is mounted. On Proxmox, bind the share's host path into the unprivileged LXC
-  (`pct set <id> -mpN <host path>,mp=/srv/pos/backups`) and check that `postgres`
-  may write there: `su postgres -c 'touch /srv/pos/backups/database/x'`. Move any
-  dumps out of the directory first, or the mount hides them and their space stays
-  used. The dump never fills the disk: older dumps make room first, a dump that
+  (`pct set <id> -mpN <host path>,mp=/srv/pos/backups`). Move any dumps out of the
+  directory first, or the mount hides them and their space stays used. A share
+  refuses `chown` from an unprivileged LXC, so `postgres` creates its directory
+  itself (the installer tries this; by hand:
+  `chmod 0777 /srv/pos/backups && su postgres -c 'mkdir -m 0750 /srv/pos/backups/database'; chmod 0755 /srv/pos/backups`). The dump never fills the disk: older dumps make room first, a dump that
   would not fit is not started (`backup FAILED` in the journal), and on the
   database's own disk 10% of it (at least 2 GB) stays free. The restore test is
   skipped when a copy of the database would not fit beside it.
