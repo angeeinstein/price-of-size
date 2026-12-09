@@ -539,10 +539,10 @@ exec /usr/bin/stat "$@"
 }
 
 
-def _backup(tmp_path, dumps, cap, other_device=False, fails=False, partials=()):
+def _backup(tmp_path, dumps, cap, other_device=False, fails=False, partials=(), dump=2 * GiB):
     bin_dir, backups, data = tmp_path / "bin", tmp_path / "backups", tmp_path / "data"
     for d in (bin_dir, backups, data):
-        d.mkdir(exist_ok=True)
+        d.mkdir(parents=True, exist_ok=True)
     for name, body in FAKES.items():
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
@@ -564,7 +564,7 @@ def _backup(tmp_path, dumps, cap, other_device=False, fails=False, partials=()):
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "FAKE_CAP": str(cap), "FAKE_DATA": str(data), "FAKE_DB": str(6 * GiB),
-        "FAKE_DUMP": str(2 * GiB),
+        "FAKE_DUMP": str(dump),
         **({"FAKE_OTHER_DEVICE": "1"} if other_device else {}),
         **({"FAKE_DUMP_FAILS": "1"} if fails else {}),
     }  # fmt: skip
@@ -610,3 +610,15 @@ def test_a_failed_dump_leaves_no_partial_file(tmp_path):
     r, files = _backup(tmp_path, [2 * GiB], cap=100 * GiB, other_device=True, fails=True)
     assert r.returncode != 0
     assert files == ["pos-daily-20261201T031700Z.dump"]
+
+
+@pytest.mark.skipif(shutil.which("truncate") is None, reason="needs coreutils")
+def test_a_dump_larger_than_expected_stops_at_the_reserve(tmp_path):
+    """Codex: the last dump was 0.1 GB, the database grew; the new one would need 2 GB
+    of the 2.9 GB free, which leaves less than the 2 GB reserve."""
+    r, files = _backup(tmp_path, [GiB // 10], cap=3 * GiB, dump=2 * GiB)
+    assert r.returncode == 1 and "outgrew" in r.stderr, r.stderr
+    assert files == ["pos-daily-20261201T031700Z.dump"]  # no partial left, the old one kept
+    r, files = _backup(tmp_path / "fits", [GiB // 10], cap=3 * GiB, dump=GiB // 2)
+    assert r.returncode == 0, r.stderr
+    assert len(files) == 2

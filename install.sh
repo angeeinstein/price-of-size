@@ -953,7 +953,8 @@ DB_PASSWORD=""
 # The nightly dump (run as postgres): pos-db-backup DIR. It never fills the disk: a
 # failed run leaves no partial file, older dumps make room before a new one (the
 # newest is kept), and a dump that would not fit is not started. On the database's
-# own disk (no share mounted at DIR) 10% of the disk, at least 2 GB, stays free.
+# own disk (no share mounted at DIR) 10% of the disk, at least 2 GB, stays free, also
+# while the dump is written.
 db_backup_script() {
   cat <<'EOF'
 #!/bin/bash
@@ -999,7 +1000,13 @@ fi
 
 f="$dir/pos-daily-$(date -u +%Y%m%dT%H%M%SZ).dump"
 partial="$f.partial"
-pg_dump --format=custom --compress=6 --file="$partial" pos
+# the estimate is no bound (the database grows, a first dump compresses worse): while
+# writing, the dump may not grow beyond what is free above the reserve (Codex)
+limit=$(( $(avail) - reserve ))
+if ! ( ulimit -f $(( limit / 1024 )); pg_dump --format=custom --compress=6 --file="$partial" pos ); then
+  echo "backup FAILED: pg_dump failed, or its dump outgrew the $(( limit / 1024 / 1024 )) MB it may use in $dir" >&2
+  exit 1
+fi
 mv -- "$partial" "$f"
 partial=""
 echo "backup ok: $f ($(stat -c %s "$f") bytes)"
