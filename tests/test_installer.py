@@ -1,5 +1,6 @@
 """install.sh, piece by piece: functions run in bash against fake system files."""
 
+import os
 import shlex
 import shutil
 import subprocess
@@ -509,3 +510,115 @@ def test_rewriting_an_env_file_keeps_settings_added_by_hand(tmp_path):
     )
     assert r.stdout.strip() == "1577836800"  # the second run changed nothing
     assert oct(env.stat().st_mode & 0o777) == "0o600"
+
+
+# --- the database's nightly dump: it must never fill the database's disk -----------------
+
+GiB = 1024**3
+FAKES = {
+    # the disk holds `cap` bytes; what is used is what the backup directory holds
+    "df": """#!/bin/bash
+for a; do case $a in --output=*) col=${a#--output=} ;; esac; done
+used=$(du --apparent-size -sb "${@: -1}" | cut -f1)
+echo "$col"
+if [[ $col == size ]]; then echo "$FAKE_CAP"; else echo $(( FAKE_CAP - used )); fi
+""",
+    "psql": """#!/bin/bash
+case "$*" in *data_directory*) echo "$FAKE_DATA" ;; *pg_database_size*) echo "$FAKE_DB" ;; esac
+""",
+    "pg_dump": """#!/bin/bash
+for a; do case $a in --file=*) out=${a#--file=} ;; esac; done
+[[ -z "${FAKE_DUMP_FAILS:-}" ]] || { truncate -s 1G "$out"; exit 1; }
+truncate -s "$FAKE_DUMP" "$out"
+""",
+    # the database on another device than the backups: a share is mounted there
+    "stat": """#!/bin/bash
+if [[ -n "${FAKE_OTHER_DEVICE:-}" && "${@: -1}" == "$FAKE_DATA" ]]; then echo 4242; exit; fi
+exec /usr/bin/stat "$@"
+""",
+}
+
+
+def _backup(tmp_path, dumps, cap, other_device=False, fails=False, partials=(), dump=2 * GiB):
+    bin_dir, backups, data = tmp_path / "bin", tmp_path / "backups", tmp_path / "data"
+    for d in (bin_dir, backups, data):
+        d.mkdir(parents=True, exist_ok=True)
+    for name, body in FAKES.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    for i, size in enumerate(dumps):  # oldest first, sparse files
+        f = backups / f"pos-daily-202612{i + 1:02d}T031700Z.dump"
+        with f.open("wb") as fh:
+            fh.truncate(size)
+        os.utime(f, (1_000_000 + i * 86400, 1_000_000 + i * 86400))
+    for name in partials:
+        with (backups / name).open("wb") as fh:
+            fh.truncate(int(1.4 * GiB))
+    script = tmp_path / "pos-db-backup"
+    body = subprocess.run(
+        ["bash", "-c", _function("db_backup_script") + "\ndb_backup_script"],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    script.write_text(body)
+    script.chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "FAKE_CAP": str(cap), "FAKE_DATA": str(data), "FAKE_DB": str(6 * GiB),
+        "FAKE_DUMP": str(dump),
+        **({"FAKE_OTHER_DEVICE": "1"} if other_device else {}),
+        **({"FAKE_DUMP_FAILS": "1"} if fails else {}),
+    }  # fmt: skip
+    r = subprocess.run(
+        [str(script), str(backups)], capture_output=True, text=True, env=env, cwd=tmp_path
+    )
+    return r, sorted(p.name for p in backups.iterdir())
+
+
+@pytest.mark.skipif(shutil.which("truncate") is None, reason="needs coreutils")
+def test_a_dump_on_the_databases_disk_makes_room_and_keeps_a_reserve(tmp_path):
+    """LXC 172: no share mounted, 9 dumps of 2 GB and two failed partial ones filled
+    its 20 GB disk."""
+    r, files = _backup(
+        tmp_path, [2 * GiB] * 9, cap=20 * GiB,
+        partials=["pos-daily-20261206T032208Z.dump.partial"],
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert "database's own disk" in r.stderr
+    assert not any(f.endswith(".partial") for f in files)
+    # 18 GB used: 2.4 GB for the dump and 2 GB (10%) free take the two oldest
+    assert "pos-daily-20261201T031700Z.dump" not in files
+    assert "pos-daily-20261202T031700Z.dump" not in files
+    assert "pos-daily-20261203T031700Z.dump" in files and len(files) == 8
+
+
+@pytest.mark.skipif(shutil.which("truncate") is None, reason="needs coreutils")
+def test_a_dump_on_a_share_keeps_the_newest_14(tmp_path):
+    r, files = _backup(tmp_path, [2 * GiB] * 14, cap=1000 * GiB, other_device=True)
+    assert r.returncode == 0 and "own disk" not in r.stderr, r.stderr
+    assert len(files) == 14 and "pos-daily-20261201T031700Z.dump" not in files
+
+
+@pytest.mark.skipif(shutil.which("truncate") is None, reason="needs coreutils")
+def test_a_dump_that_would_not_fit_is_not_started_and_the_last_one_stays(tmp_path):
+    r, files = _backup(tmp_path, [2 * GiB], cap=5 * GiB)
+    assert r.returncode == 1 and "backup FAILED" in r.stderr
+    assert files == ["pos-daily-20261201T031700Z.dump"]
+
+
+@pytest.mark.skipif(shutil.which("truncate") is None, reason="needs coreutils")
+def test_a_failed_dump_leaves_no_partial_file(tmp_path):
+    r, files = _backup(tmp_path, [2 * GiB], cap=100 * GiB, other_device=True, fails=True)
+    assert r.returncode != 0
+    assert files == ["pos-daily-20261201T031700Z.dump"]
+
+
+@pytest.mark.skipif(shutil.which("truncate") is None, reason="needs coreutils")
+def test_a_dump_larger_than_expected_stops_at_the_reserve(tmp_path):
+    """Codex: the last dump was 0.1 GB, the database grew; the new one would need 2 GB
+    of the 2.9 GB free, which leaves less than the 2 GB reserve."""
+    r, files = _backup(tmp_path, [GiB // 10], cap=3 * GiB, dump=2 * GiB)
+    assert r.returncode == 1 and "outgrew" in r.stderr, r.stderr
+    assert files == ["pos-daily-20261201T031700Z.dump"]  # no partial left, the old one kept
+    r, files = _backup(tmp_path / "fits", [GiB // 10], cap=3 * GiB, dump=GiB // 2)
+    assert r.returncode == 0, r.stderr
+    assert len(files) == 2
