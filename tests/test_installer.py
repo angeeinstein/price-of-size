@@ -622,3 +622,81 @@ def test_a_dump_larger_than_expected_stops_at_the_reserve(tmp_path):
     r, files = _backup(tmp_path / "fits", [GiB // 10], cap=3 * GiB, dump=GiB // 2)
     assert r.returncode == 0, r.stderr
     assert len(files) == 2
+
+
+def _backup_dir(tmp_path, *, chmod_refused=False, existing=None, install_ok=False, blind=False):
+    """db_backup_dir on a share that refuses chown: `install -o` fails; `su postgres`
+    runs the command as this user."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    fakes = {
+        # a local disk: install makes the directory; a share: it refuses
+        "install": '#!/bin/bash\n[[ -n "${FAKE_INSTALL_OK:-}" ]] || exit 1\nmkdir -p "${@: -1}"\n',
+        # postgres runs the command, or (blind) cannot reach anything
+        "su": '#!/bin/bash\n[[ -z "${FAKE_BLIND:-}" ]] || exit 1\nexec bash -c "$3"\n',
+        "chmod": '#!/bin/bash\n[[ -z "${FAKE_CHMOD_REFUSED:-}" ]] || exit 1\n'
+        'exec /bin/chmod "$@"\n',
+    }
+    for name, body in fakes.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    share = tmp_path / "share"
+    share.mkdir(mode=0o755)
+    target = share / "database"
+    if existing is not None:
+        target.mkdir(mode=existing)
+    script = "\n".join(
+        [
+            "set -Eeuo pipefail",
+            'die() { echo "error: $*" >&2; exit 1; }',
+            _function("db_backup_dir"),
+            _function("pg_writes"),
+            f"db_backup_dir {target}",
+            "echo made",
+        ]
+    )
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        **({"FAKE_CHMOD_REFUSED": "1"} if chmod_refused else {}),
+        **({"FAKE_INSTALL_OK": "1"} if install_ok else {}),
+        **({"FAKE_BLIND": "1"} if blind else {}),
+    }
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+    return r, share, target
+
+
+def test_a_share_that_refuses_chown_gets_a_directory_made_by_postgres(tmp_path):
+    """LXC 172: the NAS refused `install -o postgres`; root's directory stayed 0700."""
+    r, share, target = _backup_dir(tmp_path)
+    assert r.returncode == 0 and r.stdout == "made\n", r.stderr
+    assert target.is_dir() and oct(target.stat().st_mode & 0o777) == "0o750"
+    assert oct(share.stat().st_mode & 0o777) == "0o755"  # the parent closed again
+
+
+def test_a_writable_directory_on_such_a_share_is_kept(tmp_path):
+    r, share, target = _backup_dir(tmp_path, existing=0o750)
+    assert r.returncode == 0 and target.is_dir(), r.stderr
+    assert oct(share.stat().st_mode & 0o777) == "0o755"  # nothing opened
+
+
+def test_when_postgres_cannot_get_a_directory_the_installer_says_how(tmp_path):
+    r, _, _ = _backup_dir(tmp_path, chmod_refused=True)
+    assert r.returncode == 1 and "create it as postgres" in r.stderr
+
+
+def test_a_directory_postgres_cannot_reach_is_an_error_not_a_silent_install(tmp_path):
+    """Codex: on a local disk install makes the directory, but a parent of root's with
+    0700 keeps postgres out; the nightly dump would fail every night."""
+    r, _, _ = _backup_dir(tmp_path, install_ok=True, blind=True)
+    assert r.returncode == 1 and "its parents must be open to postgres" in r.stderr
+    r, _, target = _backup_dir(tmp_path / "local", install_ok=True)
+    assert r.returncode == 0 and target.is_dir(), r.stderr
+
+
+def test_a_directory_postgres_cannot_list_is_not_accepted(tmp_path):
+    """Codex: write and pass through without read: the dumps cannot be listed, so none
+    would be pruned and the restore test would find none."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    r, _, _ = _backup_dir(tmp_path, existing=0o300, chmod_refused=True)
+    assert r.returncode == 1 and "its parents must be open to postgres" in r.stderr
