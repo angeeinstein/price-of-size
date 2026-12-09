@@ -691,3 +691,12 @@ def test_a_directory_postgres_cannot_reach_is_an_error_not_a_silent_install(tmp_
     assert r.returncode == 1 and "its parents must be open to postgres" in r.stderr
     r, _, target = _backup_dir(tmp_path / "local", install_ok=True)
     assert r.returncode == 0 and target.is_dir(), r.stderr
+
+
+def test_a_directory_postgres_cannot_list_is_not_accepted(tmp_path):
+    """Codex: write and pass through without read: the dumps cannot be listed, so none
+    would be pruned and the restore test would find none."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    r, _, _ = _backup_dir(tmp_path, existing=0o300, chmod_refused=True)
+    assert r.returncode == 1 and "its parents must be open to postgres" in r.stderr

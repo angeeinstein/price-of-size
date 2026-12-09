@@ -1035,8 +1035,8 @@ db_backup_dir() {  # db_backup_dir DIR
   fi
   die "postgres may not write to $dir: it and its parents must be open to postgres; on a share that refuses chown create it as postgres (docs/operations.md, Backups)"
 }
-pg_writes() {  # pg_writes DIR: postgres reaches DIR and may write to it
-  su postgres -c "test -w '$1' && test -x '$1'" 2>/dev/null
+pg_writes() {  # pg_writes DIR: postgres reaches, lists (the dumps; Codex) and writes DIR
+  su postgres -c "test -r '$1' && test -w '$1' && test -x '$1'" 2>/dev/null
 }
 
 install_db_backups() {
