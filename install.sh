@@ -950,29 +950,91 @@ EOF
 }
 DB_PASSWORD=""
 
+# The nightly dump (run as postgres): pos-db-backup DIR. It never fills the disk: a
+# failed run leaves no partial file, older dumps make room before a new one (the
+# newest is kept), and a dump that would not fit is not started. On the database's
+# own disk (no share mounted at DIR) 10% of the disk, at least 2 GB, stays free.
+db_backup_script() {
+  cat <<'EOF'
+#!/bin/bash
+# Nightly pg_dump of the pos database (custom format) into DIR; keeps the newest 14
+# and never fills the disk (install.sh, db_backup_script).
+set -euo pipefail
+dir=${1:?usage: pos-db-backup DIR}
+keep=${POS_DB_BACKUP_KEEP:-14}
+gb=$((1024 * 1024 * 1024))
+partial=""
+trap '[[ -z "$partial" ]] || rm -f -- "$partial"' EXIT
+rm -f -- "$dir"/pos-daily-*.dump.partial  # left by runs before this script cleaned up
+dumps() { ls -1t "$dir"/pos-daily-*.dump 2>/dev/null || true; }
+avail() { df --output=avail -B1 "$dir" | tail -1 | tr -d ' '; }
+
+# room for the new dump: the newest one's size (or half the database) plus a fifth
+newest=$(dumps | head -1)
+if [[ -n "$newest" ]]; then
+  need=$(stat -c %s "$newest")
+else
+  need=$(( $(psql -Atc "SELECT pg_database_size('pos')") / 2 ))
+fi
+need=$(( need * 6 / 5 ))
+reserve=$gb
+data=$(psql -Atc 'SHOW data_directory')
+if [[ $(stat -c %d "$dir") == $(stat -c %d "$data") ]]; then
+  size=$(df --output=size -B1 "$dir" | tail -1 | tr -d ' ')
+  reserve=$(( size / 10 > 2 * gb ? size / 10 : 2 * gb ))
+  echo "warning: $dir is on the database's own disk; mount the backup share there (docs/operations.md, Backups)" >&2
+fi
+# the oldest go first: beyond the newest keep-1, then while space is short (one stays)
+mapfile -t all < <(dumps)
+n=${#all[@]}
+while (( n > 0 )) && { (( n >= keep )) || (( n > 1 && $(avail) < need + reserve )); }; do
+  n=$(( n - 1 ))
+  echo "removing ${all[$n]}"
+  rm -f -- "${all[$n]}"
+done
+if (( $(avail) < need + reserve )); then
+  echo "backup FAILED: $(( $(avail) / 1024 / 1024 )) MB free in $dir, a dump needs about $(( need / 1024 / 1024 )) MB and $(( reserve / 1024 / 1024 )) MB stay free" >&2
+  exit 1
+fi
+
+f="$dir/pos-daily-$(date -u +%Y%m%dT%H%M%SZ).dump"
+partial="$f.partial"
+pg_dump --format=custom --compress=6 --file="$partial" pos
+mv -- "$partial" "$f"
+partial=""
+echo "backup ok: $f ($(stat -c %s "$f") bytes)"
+EOF
+}
+
 install_db_backups() {
   local v=$1
   ask BACKUP_DIR "Backup directory" "/srv/pos/backups"
   local db_backups=$BACKUP_DIR/database
   install -d -m 0755 "$BACKUP_DIR"
   install -d -o postgres -g postgres -m 0750 "$db_backups"
-  cat >/usr/local/sbin/pos-db-backup <<EOF
-#!/bin/bash
-# Nightly pg_dump of the pos database (custom format); keeps the newest 14.
-set -euo pipefail
-dir="$db_backups"
-f="\$dir/pos-daily-\$(date -u +%Y%m%dT%H%M%SZ).dump"
-pg_dump --format=custom --compress=6 --file="\$f.partial" pos
-mv "\$f.partial" "\$f"
-ls -1t "\$dir"/pos-daily-*.dump | tail -n +15 | xargs -r rm --
-echo "backup ok: \$f (\$(stat -c %s "\$f") bytes)"
-EOF
+  local data
+  data=$(su postgres -c "psql -Atc 'show data_directory'" 2>/dev/null || true)
+  if [[ -n "$data" && -d "$data" && $(stat -c %d "$db_backups") == $(stat -c %d "$data") ]]; then
+    warn "backups go to the database's own disk ($db_backups): mount the backup share there" \
+      "(docs/operations.md, Backups); until then the nightly dump keeps 10% of it free"
+  fi
+  db_backup_script >/usr/local/sbin/pos-db-backup
   cat >/usr/local/sbin/pos-db-restore-test <<'EOF'
 #!/bin/bash
 # Monthly restore test: restores the newest backup into a scratch database,
 # compares row counts of the raw layer, then drops the scratch database.
 set -euo pipefail
 latest=$(ls -1t "$1"/pos-daily-*.dump | head -1)
+# the copy goes onto the database's disk: it must fit there with 10% to spare, or a
+# full disk would stop the database itself
+data=$(psql -Atc 'SHOW data_directory')
+need=$(psql -Atc "SELECT pg_database_size('pos')")
+size=$(df --output=size -B1 "$data" | tail -1 | tr -d ' ')
+avail=$(df --output=avail -B1 "$data" | tail -1 | tr -d ' ')
+if (( avail < need + size / 10 )); then
+  echo "restore test SKIPPED: $(( avail / 1024 / 1024 )) MB free, a copy of the database needs $(( need / 1024 / 1024 )) MB plus 10% of the disk" >&2
+  exit 1
+fi
 dropdb --if-exists pos_restore_test
 createdb pos_restore_test
 trap 'dropdb --if-exists pos_restore_test' EXIT
@@ -982,13 +1044,13 @@ n=$(psql -Atd pos_restore_test -c "select count(*) from alembic_version")
 echo "restore test ok: $latest"
 EOF
   chmod 0755 /usr/local/sbin/pos-db-backup /usr/local/sbin/pos-db-restore-test
-  cat >/etc/systemd/system/pos-db-backup.service <<'EOF'
+  cat >/etc/systemd/system/pos-db-backup.service <<EOF
 [Unit]
 Description=The Price of Size: nightly database backup
 [Service]
 Type=oneshot
 User=postgres
-ExecStart=/usr/local/sbin/pos-db-backup
+ExecStart=/usr/local/sbin/pos-db-backup $db_backups
 EOF
   cat >/etc/systemd/system/pos-db-backup.timer <<'EOF'
 [Unit]
