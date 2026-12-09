@@ -568,7 +568,9 @@ def _backup(tmp_path, dumps, cap, other_device=False, fails=False, partials=()):
         **({"FAKE_OTHER_DEVICE": "1"} if other_device else {}),
         **({"FAKE_DUMP_FAILS": "1"} if fails else {}),
     }  # fmt: skip
-    r = subprocess.run([str(script), str(backups)], capture_output=True, text=True, env=env)
+    r = subprocess.run(
+        [str(script), str(backups)], capture_output=True, text=True, env=env, cwd=tmp_path
+    )
     return r, sorted(p.name for p in backups.iterdir())
 
 
