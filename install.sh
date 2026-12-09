@@ -1018,8 +1018,10 @@ EOF
 # to it, and one made by root is made again by postgres when the parent allows it.
 db_backup_dir() {  # db_backup_dir DIR
   local dir=$1
-  install -d -o postgres -g postgres -m 0750 "$dir" 2>/dev/null && return 0
-  su postgres -c "test -w '$dir' && test -x '$dir'" 2>/dev/null && return 0
+  # what counts in the end: postgres reaches the directory and writes to it (a
+  # parent of root's with 0700 would leave the dump unable to start; Codex)
+  install -d -o postgres -g postgres -m 0750 "$dir" 2>/dev/null || true
+  pg_writes "$dir" && return 0
   # made by root (or not at all): postgres makes it, the parent opened for a moment
   if rmdir "$dir" 2>/dev/null || [[ ! -e "$dir" ]]; then
     local parent mode made=""
@@ -1028,17 +1030,22 @@ db_backup_dir() {  # db_backup_dir DIR
     if chmod 0777 "$parent" 2>/dev/null; then
       if su postgres -c "mkdir -m 0750 '$dir'" 2>/dev/null; then made=1; fi
       chmod "$mode" "$parent"
-      [[ -z "$made" ]] || return 0
+      [[ -z "$made" ]] || ! pg_writes "$dir" || return 0
     fi
   fi
-  die "postgres may not write to $dir and the share refuses to hand it over; create it as postgres (docs/operations.md, Backups)"
+  die "postgres may not write to $dir: it and its parents must be open to postgres; on a share that refuses chown create it as postgres (docs/operations.md, Backups)"
+}
+pg_writes() {  # pg_writes DIR: postgres reaches DIR and may write to it
+  su postgres -c "test -w '$1' && test -x '$1'" 2>/dev/null
 }
 
 install_db_backups() {
   local v=$1
   ask BACKUP_DIR "Backup directory" "/srv/pos/backups"
   local db_backups=$BACKUP_DIR/database
-  [[ -d "$BACKUP_DIR" ]] || install -d -m 0755 "$BACKUP_DIR"
+  # postgres must pass through it; a share may refuse the chmod (db_backup_dir checks)
+  install -d -m 0755 "$BACKUP_DIR" 2>/dev/null || [[ -d "$BACKUP_DIR" ]] \
+    || die "could not create $BACKUP_DIR"
   db_backup_dir "$db_backups"
   local data
   data=$(su postgres -c "psql -Atc 'show data_directory'" 2>/dev/null || true)
